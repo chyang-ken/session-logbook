@@ -222,6 +222,52 @@ class SessionLogbookCliTests(unittest.TestCase):
         path = cli.resolve_target("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
         self.assertEqual(path, self.claude.resolve())
 
+    def test_uuid_lookup_ignores_body_references_even_without_an_owner(self):
+        sid = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        _write_jsonl(self.claude, [{"type": "user", "message": {"content": sid}}])
+        with mock.patch.object(cli, "search_sessions", side_effect=AssertionError):
+            self.assertEqual(cli.resolve_target(sid), self.codex.resolve())
+            self.codex.unlink()
+            with self.assertRaises(cli.SessionNotFound):
+                cli.resolve_target(sid)
+            self.codex.with_suffix(".jsonl.zst").touch()
+            with self.assertRaisesRegex(cli.SessionNotFound, "compressed"):
+                cli.resolve_target(sid)
+
+    def test_missing_namespaced_id_does_not_resolve_to_a_quotation(self):
+        for target in ("devin:alpha", "session_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                       "local_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"):
+            with self.subTest(target=target):
+                _write_jsonl(self.claude, [{"type": "user", "message": {"content": target}}])
+                with self.assertRaises(cli.SessionNotFound):
+                    cli.resolve_target(target)
+
+    def test_uuid_prefix_lists_only_owners_including_an_unexpected_filename(self):
+        first = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+        second = "bbbbbbbb-cccc-cccc-cccc-cccccccccccc"
+        other = self.codex.with_name("rollout-other.jsonl")
+        _write_jsonl(other, [{"type": "session_meta", "payload": {"id": second}}])
+        _write_jsonl(self.claude, [{"type": "user", "message": {"content": first}}])
+        with self.assertRaises(cli.SessionAmbiguous):
+            cli.resolve_target("bbbb")
+        with self.assertRaises(cli.SessionAmbiguous) as caught:
+            cli.resolve_target("bbbbbbbb")
+        self.assertEqual([(c["id"], c["jsonl_path"]) for c in caught.exception.candidates],
+                         [(first, str(self.codex.resolve())), (second, str(other.resolve()))])
+        self.assertEqual(cli.resolve_target("bbbbbbbb-cc"), other.resolve())
+
+    def test_shared_uuid_requires_a_source_and_parent_id_does_not_select_child(self):
+        sid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+        _write_jsonl(self.codex, [{"type": "session_meta", "payload": {"id": sid}}])
+        with self.assertRaises(cli.SessionAmbiguous) as caught:
+            cli.resolve_target(sid)
+        self.assertEqual([c["source"] for c in caught.exception.candidates], ["claude", "codex"])
+        self.assertEqual(cli.resolve_target(sid, source="codex"), self.codex.resolve())
+        _write_jsonl(self.codex, [{"type": "session_meta", "payload": {
+            "id": "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", "parent_thread_id": sid}}])
+        with self.assertRaises(cli.SessionNotFound):
+            cli.resolve_target(sid, source="codex")
+
     def test_context_is_anchored_and_self_describing(self):
         rendered = cli.render_context(self.claude)
         self.assertIn("[U1] [L1] USER", rendered)
