@@ -270,6 +270,10 @@ def iter_messages(path, source):
                 row = json.loads(raw)
             except ValueError:
                 continue
+            if not isinstance(row, dict):
+                # A line that parses to a bare number or list is not a record; skip it
+                # instead of letting one damaged line end the whole search.
+                continue
             if source == "claude":
                 normalized = server.normalize_record(row)
                 handed_over = claude_events.delivered_text(normalized)
