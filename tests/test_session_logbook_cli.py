@@ -148,6 +148,9 @@ class SessionLogbookCliTests(unittest.TestCase):
             mock.patch.object(kimi_source, "SESSION_INDEX_PATH", self.kimi_root.parent / "session_index.jsonl"),
             mock.patch.object(kimi_source, "_INDEX_CACHE", {"mtime": 0.0, "data": {}}),
             mock.patch.object(server, "_cache", {}),
+            # search loads the dashboard scan cache when none is in memory; keep it
+            # pointed at the temp tree, never at the developer's real cache.
+            mock.patch.object(server, "SCAN_CACHE_FILE", root / "scan-cache.json"),
             mock.patch.object(server, "_state", {}),
             mock.patch.object(server, "_state_loaded", True),
             mock.patch.object(server, "_CWD_TRUTH_MAP", {}),
