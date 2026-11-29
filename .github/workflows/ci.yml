@@ -10,7 +10,9 @@ permissions:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 26.04, where actions/setup-python has no 3.9 build,
+    # and 3.9 is the supported floor (a required check). Move on when the floor rises.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
