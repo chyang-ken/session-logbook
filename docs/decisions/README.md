@@ -56,6 +56,9 @@ The nine below were written over two days by parallel branches and are best read
 
 ### Retrieval, sources and scope
 
+- [`2026-11-29-cli-search-scan-cache-gate.md`](2026-11-29-cli-search-scan-cache-gate.md)
+  — the Agent CLI's `search` applies `--project` / `--since` from the dashboard's scan cache before reading;
+  a Claude project path is now always the dashboard's, no longer dependent on read order.
 - [`2026-10-11-shared-claude-message-reader.md`](2026-10-11-shared-claude-message-reader.md)
   — browser, Markdown and CLI/Skill share message interpretation and receipt pairing; only presentation remains separate.
 

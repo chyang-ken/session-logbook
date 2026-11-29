@@ -117,6 +117,9 @@ class SearchShortcutTests(unittest.TestCase):
         server.scan_sessions()
         for path in (self.alpha, self.beta, self.codex, self.kimi):
             self.assertIn(str(path), server._cache)
+        # What the resident dashboard leaves on disk for the CLI to read.
+        server._mark_scan_cache_dirty()
+        self.assertTrue(server.save_scan_cache())
         # A search reads the cache; it must never write it.
         stack.enter_context(mock.patch.object(
             server, "save_scan_cache", side_effect=AssertionError("search wrote the scan cache")))
@@ -188,6 +191,16 @@ class SearchShortcutTests(unittest.TestCase):
         results, calls = self.extracted("ledger", project="alpha-app", source="claude")
         self.assertIn(str(self.beta), calls)
         self.assertNotIn(BETA, [r["id"] for r in results])
+
+    def test_a_fresh_process_reads_the_cache_from_disk(self):
+        # The CLI starts with nothing in memory; the gate only helps if it loads the file
+        # the dashboard wrote.
+        expected = self.search("ledger rollback", project="alpha-app")
+        server._cache.clear()
+        results, calls = self.considered("ledger rollback", project="alpha-app")
+        self.assertIn(str(self.beta), server._cache)
+        self.assertNotIn(str(self.beta), calls)
+        self.assertEqual(results, expected)
 
     def test_without_a_cache_the_search_reads_every_file_and_agrees(self):
         expected = self.search("ledger rollback", project="app", since="2026-11-01")

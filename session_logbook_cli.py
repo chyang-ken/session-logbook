@@ -133,9 +133,9 @@ _relationship = session_identity.relationship
 def session_metadata(path: Path, cached: Optional[dict] = None) -> dict:
     """Card metadata plus the CLI's identity fields for one transcript.
 
-    ``cached`` is a current scan-cache entry for this path (see ``_current_scan_entry``).
-    It stands in for re-extracting a Claude or Pi file, whose metadata depends on nothing
-    but the file itself; every other field below is still computed here.
+    ``cached`` is a current scan-cache entry for this path (see ``_current_scan_entry``):
+    the dashboard's own extraction of the file as it is now. It stands in for
+    re-extracting a Claude or Pi file; every other field below is still computed here.
     """
     source = detect_source(path)
     if source not in SUPPORTED_SOURCES:
@@ -390,10 +390,12 @@ def _project_id_terms(path: Path, terms: list[str]) -> set:
     return {value for value in ids if any(matches_project_id(term, [value]) for term in wanted)}
 
 
-# Sources whose scan-cache entry is stamped by the file's own mtime and size and whose
-# project and activity time come from that file alone. Antigravity and Devin entries are
-# stamped by fingerprints instead, and a Kimi session's folder is read from a separate
-# state.json, so those three are always read fresh.
+# Sources whose scan-cache entry is stamped by the file's own mtime and size, so a current
+# entry is what a fresh read would produce. A Claude project path also draws on the cwd
+# history kept in that same cache, which search loads before reading anything, so both
+# answers use the same history. Antigravity and Devin entries are stamped by fingerprints
+# instead, and a Kimi session's folder is read from a separate state.json, so those three
+# are always read fresh.
 _SCAN_STAMPED_SOURCES = ("claude", "codex", "pi")
 # Of those, the ones whose whole metadata comes from the file alone, so a current entry can
 # replace extraction. A Codex title can come from the separate session roster, so Codex is
@@ -449,9 +451,11 @@ def search_sessions(
     since_ts = _parse_since(since)
     admits = line_prefilter(terms)
     paths = _candidate_paths(source, include_subagents)
-    # Read-only: the CLI loads the dashboard's cache but never writes it. Loading it here,
-    # rather than at the first hit's conversation lookup, also gives every file the same
-    # cwd history, instead of only the files read after the first match.
+    # Read-only: the CLI loads the dashboard's cache but never writes it. It used to be
+    # loaded at the first hit's conversation lookup, so a Claude file read before the first
+    # match had its project path picked without the cwd history and one read after it with
+    # that history; on one large library the two answers differed for 22% of files. Loading
+    # it first gives every file the dashboard's answer.
     if not server._cache:
         server.load_scan_cache()
     scan_entries = {}
