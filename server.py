@@ -33,6 +33,7 @@ from sources import devin as devin_source
 
 from sources import kimi as kimi_source
 from sources import pi as pi_source
+from sources import handoff, redact
 from sources import search_text
 from sources import session_identity
 
@@ -1415,6 +1416,86 @@ def extract_transcript(jsonl_path: Path) -> str:
         header += (f"Source ({source['relation']}): Session {source['session_id']} "
                    f"{source['path']} [L{source['first_line']}-L{source['last_line']}]\n")
     return header + '\n' + '\n'.join(out_blocks)
+
+
+# Reader budgets for a handoff, in characters. Web: what a chat window reliably takes when
+# pasted. Local: a file a tool on this machine reads. See sources/handoff.py and
+# docs/decisions/2026-11-30-handoff-version.md.
+HANDOFF_WEB_BUDGET = handoff.DEFAULT_BUDGET
+HANDOFF_LOCAL_BUDGET = 300_000
+_SOURCE_LABELS = {"claude": "Claude Code", "codex": "Codex", "kimi": "Kimi Code", "pi": "Pi",
+                  "antigravity": "Antigravity", "devin": "Devin"}
+
+
+def markdown_transcript(jsonl_path: Path) -> str:
+    """The human-readable Markdown export for any source."""
+    if devin_source.is_devin_path(jsonl_path):
+        return devin_source.extract_transcript(jsonl_path)
+    if codex_source.is_codex_path(jsonl_path):
+        return codex_source.extract_transcript(jsonl_path)
+    if ag_source.is_antigravity_path(jsonl_path):
+        return ag_source.extract_transcript(jsonl_path)
+    if kimi_source.is_kimi_path(jsonl_path):
+        return kimi_source.extract_transcript(jsonl_path)
+    if pi_source.is_pi_path(jsonl_path):
+        return pi_source.extract_transcript(jsonl_path)
+    return extract_transcript(jsonl_path)
+
+
+def anchored_body(jsonl_path: Path):
+    """(source, anchored transcript body) for any source, without the download header."""
+    if devin_source.is_devin_path(jsonl_path):
+        return "devin", devin_source.render_context(jsonl_path)
+    if codex_source.is_codex_path(jsonl_path):
+        return "codex", anchored_transcript.render_codex(jsonl_path)
+    if ag_source.is_antigravity_path(jsonl_path):
+        return "antigravity", anchored_transcript.render_antigravity(jsonl_path)
+    if kimi_source.is_kimi_path(jsonl_path):
+        return "kimi", anchored_transcript.render_kimi(jsonl_path)
+    if pi_source.is_pi_path(jsonl_path):
+        return "pi", anchored_transcript.render_pi(jsonl_path)
+    return "claude", anchored_transcript.render_claude(jsonl_path)
+
+
+def anchored_download(jsonl_path: Path):
+    """(source, anchored transcript with its self-describing header).
+
+    The header goes on the download artifact only, never into the render body, which keeps
+    byte-level parity with the offline pipeline. Devin's renderer carries its own header.
+    """
+    src, body = anchored_body(jsonl_path)
+    text = body if src == "devin" else anchored_transcript.digest_header(jsonl_path, src) + "\n\n" + body
+    return src, text
+
+
+def handoff_text(jsonl_path: Path, reader: str = "web"):
+    """`(text, info)`: the session sized for a reader without the Agent CLI.
+
+    `web`: the Markdown export when it fits the chat budget; otherwise the anchored transcript
+    compacted by `handoff.fit` with source anchors removed, since that reader cannot open them.
+    `local`: the anchored download, compacted only when it exceeds the local budget.
+    """
+    if reader == "local":
+        _, text = anchored_download(jsonl_path)
+        return handoff.fit(text, HANDOFF_LOCAL_BUDGET)
+    markdown = markdown_transcript(jsonl_path)
+    if len(markdown) <= HANDOFF_WEB_BUDGET:
+        return markdown, {"mode": "full", "budget": HANDOFF_WEB_BUDGET,
+                          "chars": len(markdown), "full_chars": len(markdown)}
+    src, body = anchored_body(jsonl_path)
+    label = _SOURCE_LABELS.get(src, src)
+    head_room = 300
+    text, info = handoff.fit(body, HANDOFF_WEB_BUDGET - head_room, anchored=False)
+    if info["mode"] == "full":
+        # Dropping tool-output previews was enough; every message is still complete.
+        head = (f"# HANDOFF of a {label} agent session. Every message is complete; tool output "
+                f"is reduced to a status line. Read it, then continue the work it describes.\n")
+    else:
+        head = (f"# HANDOFF of a {label} agent session, shortened to fit a chat window. Read it, "
+                f"then continue the work it describes.\n")
+    text = head + handoff.strip_anchors(text)
+    info.update(chars=len(text), full_chars=len(markdown), budget=HANDOFF_WEB_BUDGET)
+    return text, info
 
 
 def get_or_generate_brief(sid: str, jsonl_path: Path, transcript_text: str):
@@ -3789,18 +3870,7 @@ class Handler(BaseHTTPRequestHandler):
             if not jsonl:
                 return self._send_bytes(404, "Session not found", "text/plain; charset=utf-8")
             try:
-                if devin_source.is_devin_path(jsonl):
-                    text = devin_source.extract_transcript(jsonl)
-                elif codex_source.is_codex_path(jsonl):
-                    text = codex_source.extract_transcript(jsonl)
-                elif ag_source.is_antigravity_path(jsonl):
-                    text = ag_source.extract_transcript(jsonl)
-                elif kimi_source.is_kimi_path(jsonl):
-                    text = kimi_source.extract_transcript(jsonl)
-                elif pi_source.is_pi_path(jsonl):
-                    text = pi_source.extract_transcript(jsonl)
-                else:
-                    text = extract_transcript(jsonl)
+                text = markdown_transcript(jsonl)
                 brief_param = (qs.get('brief') or ['0'])[0].lower()
                 headers = {}
                 if brief_param in ('1', 'true', 'yes'):
@@ -3814,6 +3884,8 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     headers['X-Brief-Status'] = status
                     headers['X-Brief-Generated-At'] = when
+                text, masked = redact.mask(text)
+                headers['X-Redacted'] = str(masked)
                 return self._send_bytes(
                     200, text, "text/plain; charset=utf-8",
                     extra_headers=headers,
@@ -3833,37 +3905,48 @@ class Handler(BaseHTTPRequestHandler):
             if not jsonl:
                 return self._send_bytes(404, "Session not found", "text/plain; charset=utf-8")
             try:
-                # Self-describing header so a cold recipient, such as another agent without
-                # repository context, can understand anchor semantics and source positions from
-                # this .txt alone. Only prepend it to the download artifact, not render body,
-                # preserving byte-level parity with the offline pipeline.
-                if devin_source.is_devin_path(jsonl):
-                    src = "devin"
-                    body = devin_source.render_context(jsonl)
-                elif codex_source.is_codex_path(jsonl):
-                    src = "codex"
-                    body = anchored_transcript.render_codex(jsonl)
-                elif ag_source.is_antigravity_path(jsonl):
-                    src = "antigravity"
-                    body = anchored_transcript.render_antigravity(jsonl)
-                elif kimi_source.is_kimi_path(jsonl):
-                    src = "kimi"
-                    body = anchored_transcript.render_kimi(jsonl)
-                elif pi_source.is_pi_path(jsonl):
-                    src = "pi"
-                    body = anchored_transcript.render_pi(jsonl)
-                else:
-                    src = "claude"
-                    body = anchored_transcript.render_claude(jsonl)
-                text = body if src == "devin" else anchored_transcript.digest_header(jsonl, src) + "\n\n" + body
+                _, text = anchored_download(jsonl)
+                text, masked = redact.mask(text)
                 fname = f"{sid}.anchored.txt"
                 return self._send_bytes(
                     200, text, "text/plain; charset=utf-8",
                     extra_headers={
                         "Content-Disposition": f'attachment; filename="{fname}"',
                         "Cache-Control": "no-cache",
+                        "X-Redacted": str(masked),
                     },
                 )
+            except Exception as e:
+                return self._send_bytes(500, f"Error: {e}", "text/plain; charset=utf-8")
+
+        # Handoff: the session sized for a reader that cannot use the Agent CLI. `for=web`
+        # is pasted into a chat (Markdown when it fits, else compacted with anchors removed);
+        # `for=local` is a file for a tool on this machine (anchored, compacted only when it
+        # would not fit). See sources/handoff.py.
+        hm = re.match(r"^/api/sessions/([^/]+)/handoff$", path)
+        if hm:
+            sid = urllib.parse.unquote(hm.group(1))
+            reader = (qs.get('for') or ['web'])[0]
+            if reader not in ('web', 'local'):
+                return self._send_bytes(400, "for must be web or local", "text/plain; charset=utf-8")
+            jsonl = _find_jsonl(sid)
+            if not jsonl:
+                return self._send_bytes(404, "Session not found", "text/plain; charset=utf-8")
+            try:
+                text, info = handoff_text(jsonl, reader)
+                text, masked = redact.mask(text)
+                headers = {
+                    "Cache-Control": "no-cache",
+                    "X-Handoff-Mode": info["mode"],
+                    "X-Handoff-Chars": str(len(text)),
+                    "X-Full-Chars": str(info["full_chars"]),
+                    "X-Handoff-Recent": str(info.get("recent") or ""),
+                    "X-Handoff-Turns": str(info.get("turns") or ""),
+                    "X-Redacted": str(masked),
+                }
+                if reader == 'local':
+                    headers["Content-Disposition"] = f'attachment; filename="{sid}.handoff.txt"'
+                return self._send_bytes(200, text, "text/plain; charset=utf-8", extra_headers=headers)
             except Exception as e:
                 return self._send_bytes(500, f"Error: {e}", "text/plain; charset=utf-8")
 

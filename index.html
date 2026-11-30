@@ -529,7 +529,7 @@
   }
 
   /* Export secondary menu (conv-head): trigger = .btn + caret, reusing the recent-days-popover's popup language;
-     menu items span two lines (title + description), making the "consumer + artifact" distinction between copy/brief/compact clear. */
+     menu items span two lines (title + description), each item names who receives the session and what they get. */
   .conv-export-wrap { position: relative; display: inline-flex; }
   .conv-export-caret {
     font-size: 9px; margin-left: 2px; color: var(--text-4);
@@ -2676,7 +2676,7 @@ function toast(msg, opts = {}) {
     $toast.classList.remove('has-action');
   }
   $toast.classList.add('show');
-  _toastTimer = setTimeout(() => $toast.classList.remove('show'), action ? 5000 : 1400);
+  _toastTimer = setTimeout(() => $toast.classList.remove('show'), opts.duration || (action ? 5000 : 1400));
 }
 
 // For the Files modal path tabs: the main repo first, worktrees in alphabetical order
@@ -4259,28 +4259,29 @@ function renderConv(data, meta) {
   const archiveIcon = stateMeta?.archived ? ICONS.unarchive : ICONS.archive;
   const humanConfirmed = Boolean(stateMeta?.human_confirmed ?? data.human_confirmed);
   // Raw toggle: shown in all modes (including standalone), independent of meta. Highlighted accent when active.
-  const rawBtnHtml = `<button class="btn conv-raw-btn ${_convRaw ? 'active' : ''}" id="conv-raw" aria-pressed="${_convRaw}" data-tooltip="${_convRaw ? 'Showing raw text in this view — click for rendered markdown' : 'Show raw text for this view'}">${ICONS.code}${_convRaw ? 'raw on' : 'raw'}</button>`;
-  // Export submenu: three export actions (shown in all modes, independent of meta) collected into one menu.
-  // Naming/descriptions deliberately spell out "artifact + consumer" — we once used the three abbreviations export/brief/compact side by side and even kept confusing them:
-  //   · Copy as Markdown   = copy the full MD for people to read (token-optimized transcript, see docs/decisions/2026-05-11-export-format.md)
-  //   · Copy with AI summary = copy + a brief header generated locally by claude -p, ~10-15s
-  //   · Download for an agent = download a reduced transcript with [L#] original line-number anchors, so another agent can expand back to the source on demand
-  //     (this is a different reduction for a different consumer than the "copy for people to read"; see docs/philosophy.md "context reduction (for whom)";
-  //      uses browser download, and the dual-source backend /anchored auto-routes by source between Claude / Codex)
+  // A view toggle, not an export: it sits after the state buttons so the export menu is
+  // not read as one of four ways to export.
+  const rawBtnHtml = `<button class="btn conv-raw-btn ${_convRaw ? 'active' : ''}" id="conv-raw" aria-pressed="${_convRaw}" data-tooltip="${_convRaw ? 'Showing message source text — click for rendered view' : 'Show message source text in this view (does not export)'}">${ICONS.code}${_convRaw ? 'source on' : 'source'}</button>`;
+  // Export submenu, organised by who receives the session (docs/decisions/2026-11-30-handoff-version.md).
+  // Every item is for a reader that cannot use the Agent CLI; a local agent with the Skill reads
+  // the session itself. All three pass through secret masking on the server.
+  //   · For a web or phone AI  = /handoff?for=web: Markdown when it fits a chat, else compacted
+  //   · For a tool on this Mac = /handoff?for=local: anchored file, compacted only when very long
+  //   · Copy full text         = /transcript: the whole Markdown export, for people to read
   const exportMenuHtml = data.include_rewound ? '' : `<div class="conv-export-wrap">
       <button class="btn conv-export-trigger" id="conv-export-trigger" aria-haspopup="true" aria-expanded="false" data-tooltip="Export this conversation">${ICONS.download}export<span class="conv-export-caret">${ICONS.chevronDown}</span></button>
       <div class="conv-export-menu" id="conv-export-menu" role="menu" hidden>
+        <button class="conv-export-item" id="conv-export-web" role="menuitem">
+          <span class="conv-export-item-title">${ICONS.externalLink}For a web or phone AI</span>
+          <span class="conv-export-item-desc">Copies the session; long ones are shortened to fit a chat</span>
+        </button>
+        <button class="conv-export-item" id="conv-export-local" role="menuitem">
+          <span class="conv-export-item-title">${ICONS.download}For a tool on this Mac</span>
+          <span class="conv-export-item-desc">Downloads a file that points back to this session's log</span>
+        </button>
         <button class="conv-export-item" id="conv-export-copy" role="menuitem">
-          <span class="conv-export-item-title">${ICONS.download}Copy as Markdown</span>
-          <span class="conv-export-item-desc">Full transcript to clipboard — for reading</span>
-        </button>
-        <button class="conv-export-item" id="conv-export-brief" role="menuitem">
-          <span class="conv-export-item-title">${ICONS.zap}Copy with AI summary</span>
-          <span class="conv-export-item-desc">Prepends an AI-written brief · ~10–15s</span>
-        </button>
-        <button class="conv-export-item" id="conv-export-anchored" role="menuitem">
-          <span class="conv-export-item-title">${ICONS.compress}Download for an agent</span>
-          <span class="conv-export-item-desc">Line-anchored file an agent can re-read</span>
+          <span class="conv-export-item-title">${ICONS.copy}Copy full text</span>
+          <span class="conv-export-item-desc">Whole conversation to clipboard, for people to read</span>
         </button>
       </div>
     </div>`;
@@ -4289,7 +4290,7 @@ function renderConv(data, meta) {
       <button class="btn ${archiveClass}" id="conv-archive" data-tooltip="${stateMeta?.archived ? 'Unarchive' : 'Archive'}">${archiveIcon}${archiveLabel}</button>` : '';
   const actionsHtml = `
     <div class="conv-actions">
-      ${rawBtnHtml}${exportMenuHtml}${metaBtnsHtml}
+      ${exportMenuHtml}${metaBtnsHtml}${rawBtnHtml}
     </div>`;
   const popoutHtml = _convStandalone ? '' :
     `<button class="conv-popout" id="conv-popout" data-tooltip="Open in new tab" aria-label="Open in new tab">${ICONS.externalLink}</button>`;
@@ -4536,83 +4537,84 @@ function renderConv(data, meta) {
     else openExportMenu();
   });
 
-  // Copy-style export (shared by Copy as Markdown / Copy with AI summary); loading feedback shows on the trigger (menu already collapsed).
-  async function runCopyExport(opts) {
+  // Export actions. Loading feedback shows on the trigger (the menu is already closed).
+  // Each fetch is checked so a server error surfaces as a toast instead of a silent no-op.
+  function exportFileName(kind) {
+    const item = currentItemFor(data.id) || meta || {};
+    const title = (item.display_title || data.display_title || item.custom_title || data.custom_title || '')
+      .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+    const when = (item.activity_at_iso || item.mtime_iso || new Date().toISOString()).slice(0, 10);
+    return `${title || 'session'} ${when} ${String(data.id).slice(0, 8)}.${kind}.txt`;
+  }
+  function saveAsFile(text, name) {
+    const objUrl = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = objUrl;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(objUrl);
+  }
+  function kb(n) { return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB'; }
+  function maskedNote(res) {
+    const n = parseInt(res.headers.get('X-Redacted') || '0', 10);
+    return n > 0 ? ` · ${n} secret-like value${n > 1 ? 's' : ''} masked` : '';
+  }
+  async function runExport(opts) {
     const btn = exportTrigger;
     if (!btn || btn.disabled) return;
     btn.disabled = true;
     const orig = btn.innerHTML;
     btn.innerHTML = opts.icon + opts.loadingText;
     try {
-      const url = `/api/sessions/${encodeURIComponent(data.id)}/transcript${opts.query || ''}`;
-      const res = await fetch(url);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const res = await fetch(`/api/sessions/${encodeURIComponent(data.id)}/${opts.path}`);
+      if (!res.ok) throw new Error(`server answered ${res.status}: ${(await res.text()).slice(0, 120)}`);
       const text = await res.text();
-      await navigator.clipboard.writeText(text);
-      const kb = (text.length / 1024).toFixed(1);
-      // brief uses cache-status branches: cached/generated/regenerated/failed
-      const briefStatus = res.headers.get('X-Brief-Status');
-      const briefWhen = res.headers.get('X-Brief-Generated-At');
-      let msg;
-      if (briefStatus === 'cached') {
-        msg = `Cached brief (${kb} KB, generated ${relTime(briefWhen)})`;
-      } else if (briefStatus === 'generated') {
-        msg = `Brief generated (${kb} KB)`;
-      } else if (briefStatus === 'regenerated') {
-        msg = `Brief regenerated — session evolved (${kb} KB)`;
-      } else if (briefStatus === 'failed') {
-        msg = `Brief failed but copied anyway (${kb} KB)`;
-      } else {
-        msg = `Copied ${opts.label} (${kb} KB)`;
+      const what = opts.describe(res, text);
+      if (opts.download) {
+        saveAsFile(text, exportFileName(opts.download));
+        toast(`Downloaded ${what}${maskedNote(res)}`, { duration: 4000 });
+        return;
       }
-      toast(msg);
+      try {
+        await navigator.clipboard.writeText(text);
+        toast(`Copied ${what}${maskedNote(res)}`, { duration: 4000 });
+      } catch (clipErr) {
+        // The browser refuses the clipboard when the page lost focus during the wait;
+        // save the same text instead of losing it.
+        saveAsFile(text, exportFileName(opts.fallbackKind));
+        toast(`Clipboard was blocked (${clipErr.name || 'error'}), so it was saved as a file instead: ${what}`, { duration: 6000 });
+      }
     } catch (err) {
-      toast(`${opts.label} failed: ${err.message}`);
+      toast(`Export failed: ${err.message}`, { duration: 6000 });
     } finally {
       btn.disabled = false;
       btn.innerHTML = orig;
     }
   }
-  // Download for an agent: a reduced transcript with [L#] original line-number anchors, downloaded as a file (not via clipboard).
-  // Uses fetch blob rather than a bare <a download>, so backend 500/404 can be caught and surfaced via toast + loading feedback.
-  async function runAnchored() {
-    const btn = exportTrigger;
-    if (!btn || btn.disabled) return;
-    btn.disabled = true;
-    const orig = btn.innerHTML;
-    btn.innerHTML = ICONS.compress + 'compacting…';
-    try {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(data.id)}/anchored`);
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const blob = await res.blob();
-      const objUrl = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = objUrl;
-      a.download = `${data.id}.anchored.txt`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(objUrl);
-      const kb = (blob.size / 1024).toFixed(1);
-      toast(`Downloaded anchored transcript (${kb} KB)`);
-    } catch (err) {
-      toast(`Anchored failed: ${err.message}`);
-    } finally {
-      btn.disabled = false;
-      btn.innerHTML = orig;
+  function describeHandoff(res, text) {
+    const full = parseInt(res.headers.get('X-Full-Chars') || '0', 10);
+    if (res.headers.get('X-Handoff-Mode') === 'compacted') {
+      const recent = res.headers.get('X-Handoff-Recent');
+      return `a shortened version (${kb(text.length)} of ${kb(full)}; ${recent} kept word for word, earlier turns condensed)`;
     }
+    return `the whole session (${kb(text.length)})`;
   }
+  head.querySelector('#conv-export-web')?.addEventListener('click', () => {
+    closeExportMenu();
+    runExport({ icon: ICONS.externalLink, loadingText: 'preparing…', path: 'handoff?for=web',
+                describe: describeHandoff, fallbackKind: 'for-ai' });
+  });
+  head.querySelector('#conv-export-local')?.addEventListener('click', () => {
+    closeExportMenu();
+    runExport({ icon: ICONS.download, loadingText: 'preparing…', path: 'handoff?for=local',
+                describe: describeHandoff, download: 'for-tool' });
+  });
   head.querySelector('#conv-export-copy')?.addEventListener('click', () => {
     closeExportMenu();
-    runCopyExport({ icon: ICONS.download, loadingText: 'copying…', label: 'transcript', query: '' });
-  });
-  head.querySelector('#conv-export-brief')?.addEventListener('click', () => {
-    closeExportMenu();
-    runCopyExport({ icon: ICONS.zap, loadingText: 'briefing…', label: 'transcript+brief', query: '?brief=1' });
-  });
-  head.querySelector('#conv-export-anchored')?.addEventListener('click', () => {
-    closeExportMenu();
-    runAnchored();
+    runExport({ icon: ICONS.copy, loadingText: 'copying…', path: 'transcript',
+                describe: (res, text) => `the full text (${kb(text.length)})`, fallbackKind: 'full-text' });
   });
 
   // Merge consecutive tool turns into a tool-group
