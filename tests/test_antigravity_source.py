@@ -1,4 +1,6 @@
 """Antigravity source tests."""
+import sqlite3
+import tempfile
 import unittest
 from pathlib import Path
 from sources import antigravity as ag
@@ -67,6 +69,29 @@ class PathPredicateTests(unittest.TestCase):
 
 
 class ScanTests(unittest.TestCase):
+    def test_cli_summary_updates_project_without_transcript_changes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            base = Path(temp)
+            self.addCleanup(setattr, ag, "AG_BRAIN", ag.AG_BRAIN)
+            ag.AG_BRAIN = base / "antigravity" / "brain"
+            cli = base / "antigravity-cli"
+            path = cli / "brain" / CONV_A.relative_to(BRAIN)
+            path.parent.mkdir(parents=True)
+            path.write_text(CONV_A.read_text())
+            self.assertEqual(list(ag.scan_sessions()), [path])
+            self.assertTrue(ag.is_antigravity_path(path))
+            original = ag.source_fingerprint(path)
+            conn = sqlite3.connect(cli / "conversation_summaries.db")
+            with conn:
+                conn.execute("CREATE TABLE conversation_summaries "
+                             "(conversation_id TEXT, workspace_uris TEXT, title TEXT)")
+                conn.execute("INSERT INTO conversation_summaries VALUES (?, ?, ?)",
+                             (ag._conv_id(path), '["file:///tmp/demo%20app"]', "Demo"))
+            conn.close()
+            self.assertNotEqual(ag.source_fingerprint(path), original)
+            self.assertEqual(ag.extract_metadata(path)["project_path"], "/tmp/demo app")
+            self.assertEqual(ag.extract_conversation(path)["project_path"], "/tmp/demo app")
+
     def test_scan_uses_the_current_root_when_none_is_given(self):
         # The default must not be bound at import, or a repointed root is ignored.
         self.addCleanup(setattr, ag, "AG_BRAIN", ag.AG_BRAIN)

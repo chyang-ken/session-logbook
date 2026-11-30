@@ -33,6 +33,9 @@ import json
 from sources.activity import activity_fields
 import os
 import re
+import sqlite3
+from contextlib import closing
+from functools import lru_cache
 import urllib.parse
 from collections import Counter
 from datetime import datetime, timezone
@@ -43,6 +46,10 @@ from typing import Iterator, Optional
 AG_ROOT = Path.home() / ".gemini" / "antigravity"
 AG_BRAIN = AG_ROOT / "brain"
 AG_SUMMARIES = AG_ROOT / "agyhub_summaries_proto.pb"  # plaintext protobuf: id→title index
+
+
+def brain_roots():
+    return (AG_BRAIN, AG_BRAIN.parent.with_name("antigravity-cli") / "brain")
 
 
 def _under_root(path, root) -> bool:
@@ -61,7 +68,7 @@ def is_antigravity_path(path) -> bool:
     `<root>/brain-backup/…` matches the prefix and would be misread as an Antigravity
     transcript. Reading AG_BRAIN at call time also keeps tests that rebind the root working.
     """
-    return _under_root(path, AG_BRAIN)
+    return any(_under_root(path, root) for root in brain_roots())
 
 # Aligned with the top-of-file constants in server.py
 RECENT_USER_N = 3
@@ -397,6 +404,38 @@ def full_transcript_path(path: Path) -> Optional[Path]:
     return None
 
 
+@lru_cache(maxsize=8)
+def _summary_rows(database, revision):
+    with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True, timeout=0.2)) as conn:
+        return {row[0]: row[1:] for row in conn.execute(
+            "SELECT conversation_id, workspace_uris, title FROM conversation_summaries")}
+
+
+def _summary(path):
+    for root in brain_roots():
+        if path.parent.parent.parent.parent != root:
+            continue
+        database = root.parent / "conversation_summaries.db"
+        try:
+            revision = []
+            for part in (database, database.with_suffix(".db-wal")):
+                try:
+                    st = part.stat()
+                    revision.append((st.st_ino, st.st_mtime_ns, st.st_size))
+                except FileNotFoundError:
+                    revision.append(None)
+            if revision[0] is None:
+                break
+            uris, title = _summary_rows(database, tuple(revision)).get(_conv_id(path), ("[]", ""))
+            for uri in json.loads(uris or "[]"):
+                if isinstance(uri, str) and uri.startswith("file:///"):
+                    return urllib.parse.unquote(urllib.parse.urlsplit(uri).path), title
+            return "", title
+        except (sqlite3.Error, ValueError, TypeError, OSError):
+            break
+    return "", ""
+
+
 def source_fingerprint(path: Path) -> str:
     """Both files can change independently while the conversation is open."""
     stat = path.stat()
@@ -406,9 +445,9 @@ def source_fingerprint(path: Path) -> str:
         try:
             stat = full.stat()
         except FileNotFoundError:
-            return stamp
+            return stamp + repr(_summary(path))
         stamp += f':{stat.st_ino}:{stat.st_mtime_ns}:{stat.st_size}'
-    return stamp
+    return stamp + repr(_summary(path))
 
 
 def _record_key(row):
@@ -669,7 +708,16 @@ def scan_sessions(root: Optional[Path] = None) -> Iterator[Path]:
     The default root is read at call time, not bound at import: a test that repoints
     AG_BRAIN at a fixture directory would otherwise still scan the real one.
     """
-    root = AG_BRAIN if root is None else Path(root)
+    if root is None:
+        seen = set()
+        for brain in brain_roots():
+            for path in scan_sessions(brain):
+                cid = _conv_id(path)
+                if cid not in seen:
+                    seen.add(cid)
+                    yield path
+        return
+    root = Path(root)
     if not root.exists():
         return
     for conv_dir in root.iterdir():
@@ -724,7 +772,7 @@ def extract_metadata(jsonl_path: Path) -> Optional[dict]:
 
     return {
         "id": cid,
-        "project_path": _project_path(all_lines),
+        "project_path": _summary(jsonl_path)[0] or _project_path(all_lines),
         "jsonl_path": str(jsonl_path),
         "mtime": stat.st_mtime,
         "mtime_iso": datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat(),
@@ -734,7 +782,7 @@ def extract_metadata(jsonl_path: Path) -> Optional[dict]:
         "source": "antigravity",
         "model": model,
         "cli_version": None,
-        "custom_title": _load_titles().get(cid, ""),
+        "custom_title": _summary(jsonl_path)[1] or _load_titles().get(cid, ""),
         "user_turn_count": len(users),
         "last_stop_reason": None,
         "recent_msgs": recent_msgs,
@@ -816,8 +864,8 @@ def extract_conversation(jsonl_path: Path) -> Optional[dict]:
 
     return {
         "id": cid,
-        "project_path": _project_path(all_lines),
-        "custom_title": _load_titles().get(cid, ""),
+        "project_path": _summary(jsonl_path)[0] or _project_path(all_lines),
+        "custom_title": _summary(jsonl_path)[1] or _load_titles().get(cid, ""),
         # total_lines stays the file's raw line count, and rewind_abandoned_rows says how
         # many of those a rewind removed, so the hidden branch is countable rather than
         # silently missing. rewinds carries each rewind's physical line and target step.
@@ -893,7 +941,7 @@ def extract_transcript(jsonl_path: Path) -> str:
     for tc in pending:
         flush_tool(tc, "")
 
-    project_path = _project_path(all_lines)
+    project_path = _summary(jsonl_path)[0] or _project_path(all_lines)
     # Only conversations that were actually rewound carry the extra header line, so every
     # other export stays byte-identical.
     abandoned = (f"Abandoned by rewind: {rewind['abandoned_rows']} raw lines\n"

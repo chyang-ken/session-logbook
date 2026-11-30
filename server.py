@@ -1629,9 +1629,10 @@ def _find_jsonl(session_id, resolve_conversation=True):
     if p is not None:
         return p
     # Antigravity filesystem fallback; id is the brain directory name
-    ag_tp = ag_source.AG_BRAIN / session_id / ".system_generated" / "logs" / "transcript.jsonl"
-    if ag_tp.exists():
-        return ag_tp
+    for root in ag_source.brain_roots():
+        ag_tp = root / session_id / ".system_generated" / "logs" / "transcript.jsonl"
+        if ag_tp.is_file():
+            return ag_tp
     # Kimi filesystem fallback; id is the session directory name (session_<uuid>)
     kimi_wire = kimi_source.find_wire_by_session_id(session_id)
     if kimi_wire is not None:
@@ -2600,7 +2601,7 @@ def _search_text_items(paths):
     items = []
     roots = (str(codex_source.CODEX_ROOT), str(codex_source.CODEX_ARCHIVED_ROOT),
              str(pi_source.PI_SESSIONS_ROOT), str(devin_source.DEVIN_ROOT),
-             str(ag_source.AG_BRAIN))
+             *map(str, ag_source.brain_roots()))
     for p in paths:
         key = (str(p), roots)
         kind = _SEARCH_TEXT_KINDS.get(key)
