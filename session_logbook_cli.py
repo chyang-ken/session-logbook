@@ -20,6 +20,7 @@ from typing import Iterable, Optional
 import server
 from sources.activity import activity_time
 from sources import anchored_transcript, session_identity, codex_history, claude_history
+from sources import handoff
 from sources import antigravity as ag_source
 from sources import claude_events
 from sources.claude_text import (assistant_search_words, human_turn_words, matches_project_id,
@@ -1351,6 +1352,12 @@ def build_parser():
                        help="start at this human turn, spelled as the transcript prints it (U13 or 13)")
     turns.add_argument("--last-turns", type=int, metavar="N",
                        help="keep only the last N human turns and everything after them")
+    context.add_argument("--handoff", action="store_true",
+                         help="fit the snapshot into --budget characters for a handoff: recent "
+                              "turns verbatim, earlier turns reduced to the user's words and each "
+                              "turn's last assistant message, every cut named in the header")
+    context.add_argument("--budget", type=int, metavar="CHARS",
+                         help=f"character budget for --handoff (default {handoff.DEFAULT_BUDGET})")
 
     follow = sub.add_parser("follow", help="render from a previous cursor, repeating its line once")
     _add_target_filters(follow)
@@ -1491,7 +1498,9 @@ def main(argv=None) -> int:
             # `follow` shares this branch but takes no turn options: its cursor is a
             # continuation point, and a turn number is not one (a rewind renumbers).
             from_turn = getattr(args, "from_turn", None)
-            print(render_context(path,
+            if getattr(args, "budget", None) is not None and not getattr(args, "handoff", False):
+                raise ValueError("--budget only applies with --handoff")
+            snapshot = (render_context(path,
                                  first_turn=(anchored_transcript.parse_turn_ref(from_turn)
                                              if from_turn else None),
                                  last_turns=getattr(args, "last_turns", None),
@@ -1499,6 +1508,9 @@ def main(argv=None) -> int:
                                  cursor_source_path=args.cursor_source_path,
                                  target=target,
                                  delta=getattr(args, "delta", False)))
+            if getattr(args, "handoff", False):
+                snapshot, _ = handoff.fit(snapshot, args.budget or handoff.DEFAULT_BUDGET)
+            print(snapshot)
         elif args.command == "status":
             _print_json(status_for(path))
         elif args.command == "observe":

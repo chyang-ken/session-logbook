@@ -27,6 +27,13 @@ python3 scripts/session_logbook.py <command> ...
   by the `[U#]` the transcript prints, and the reply reports `TURN_SLICE` and
   `OMITTED_BEFORE_SLICE`, so never present a slice as the whole Session. A turn number is
   local to one transcript -- to follow new work, keep using `NEXT_CURSOR` with `follow`.
+- **Whole Session too long for this Agent's context:** add `--handoff` to `context` (and
+  `--budget CHARS` to change the default 100000). Recent turns stay verbatim; earlier turns
+  keep what the user said and each turn's last assistant message; the oldest turns, except
+  the first, are dropped only if still needed. Every cut is named in `# HANDOFF_*` header
+  lines and every kept item keeps its `[L#]`, so expand what matters with `evidence`.
+  Treat USER lines as the user's decisions and ASSISTANT lines as proposals the user may not
+  have accepted. A transcript that already fits comes back unchanged.
 - **No target yet (what has been active lately?):** run `recent --since 6h`. It lists
   Sessions newest first with title, project, source and the dashboard's selection hints.
   Single-turn Sessions are hidden as *suspected* automated runs, not proven ones; add
@@ -113,6 +120,9 @@ python3 scripts/session_logbook.py context '<target>'
 
 # Only the last 3 human turns and everything after them
 python3 scripts/session_logbook.py context '<target>' --last-turns 3
+
+# The whole Session fitted to a reading budget (recent turns verbatim, earlier ones condensed)
+python3 scripts/session_logbook.py context '<target>' --handoff --budget 100000
 
 # Start from the previous cursor; its line is deliberately repeated once
 python3 scripts/session_logbook.py follow '<target>' --cursor-line 427
