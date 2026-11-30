@@ -240,8 +240,12 @@ Agent writes down, cites or hands to another Agent must be a source path plus a 
 change to what counts as a turn has to say so in the changelog and bump
 `claude_history.SCHEMA` and `CACHE_SCHEMA_VERSION`.
 
-The single packaged Skill is `skills/session-logbook/`. It routes Agent requests to this CLI;
-do not add separate find/read/compress Skills or duplicate source parsing in Skill instructions.
+The single repository-backed Skill is `skills/session-logbook/`. It routes Agent requests to
+this CLI; do not add separate find/read/compress Skills or duplicate source parsing in Skill
+instructions. For environments that do not install the full repository,
+`python3 scripts/build_standalone_skill.py` packages a self-contained `agent-session-search`
+Skill directory and `.zip` archive under `dist/` from `packaging/agent-session-search/` plus
+the current CLI and `sources/` modules.
 
 ## 6. Key constants (top of `server.py`)
 

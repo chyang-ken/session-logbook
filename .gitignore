@@ -22,3 +22,6 @@ _private/
 
 # Generated demo data (run examples/make_demo.py to recreate)
 examples/demo-home/
+
+# Built standalone Skill packages (run scripts/build_standalone_skill.py to recreate)
+dist/

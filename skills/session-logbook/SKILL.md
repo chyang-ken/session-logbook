@@ -1,9 +1,16 @@
 ---
 name: session-logbook
 description: >
-  Use local Claude Code (including Claude Projects), Codex, Kimi Code, Antigravity, Devin Local, and Pi session records when the user wants an Agent to absorb
-  another Session, follow new work, inspect evidence, locate a past Session, or mine patterns
-  across Session history. Read-only: never modify, move, resume, message, or spawn Sessions.
+  Read-only handler for local Agent session records across Claude Code (including Claude Projects),
+  Codex, Kimi Code, Antigravity, Devin Local, and Pi. Trigger whenever the target is a local
+  session or its raw log—regardless of what the user wants to do with it (summarize, review,
+  inspect, search, follow, trace, or hand off)—including session file paths
+  (`.codex/sessions/.../rollout-*.jsonl`, `.claude/projects/.../*.jsonl`,
+  `.gemini/antigravity/brain/.../transcript*.jsonl`, `.kimi-code/sessions/.../wire.jsonl`),
+  session links/URIs (`codex://threads/...`, `conversation://...`), session/thread/message IDs
+  (UUIDs, `cmsg_...`), or references to past or other local sessions. Always use this instead of
+  reading raw session files directly. Read-only: never modify, move, resume, message, or spawn
+  Sessions.
 ---
 
 # Session Logbook
@@ -20,6 +27,10 @@ python3 scripts/session_logbook.py <command> ...
 
 ## Route the request by the user's outcome
 
+- **Normalize links and URIs first:** CLI commands take a bare Session or conversation ID
+  (such as a UUID or `cmsg_...`), an exact local log path, or a search query. When given a
+  client link or URI (such as `codex://threads/<id>`, `conversation://<id>`, or a dashboard
+  URL with `?session=<id>`), extract the bare ID first and pass that as `<target>`.
 - **Known Session handed to this Agent:** run `context <ID-or-path>`. Read the anchored
   transcript as context. Expand only necessary `[L#]` evidence with `evidence`.
 - **Only the end of a Session (catching up, not absorbing):** add `--last-turns N` to
