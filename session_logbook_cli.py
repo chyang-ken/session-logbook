@@ -20,6 +20,7 @@ from typing import Iterable, Optional
 import server
 from sources.activity import activity_time
 from sources import anchored_transcript, session_identity, codex_history, claude_history
+from sources import handoff
 from sources import antigravity as ag_source
 from sources import claude_events
 from sources.claude_text import (assistant_search_words, human_turn_words, matches_project_id,
@@ -130,12 +131,20 @@ def _claude_slug(path: Path) -> Optional[str]:
 
 _relationship = session_identity.relationship
 
-def session_metadata(path: Path) -> dict:
+def session_metadata(path: Path, cached: Optional[dict] = None) -> dict:
+    """Card metadata plus the CLI's identity fields for one transcript.
+
+    ``cached`` is a current scan-cache entry for this path (see ``_current_scan_entry``):
+    the dashboard's own extraction of the file as it is now. It stands in for
+    re-extracting a Claude or Pi file; every other field below is still computed here.
+    """
     source = detect_source(path)
     if source not in SUPPORTED_SOURCES:
         raise SessionLookupError(f"unsupported or unrecognized session transcript: {path}")
 
-    if source == "devin":
+    if cached is not None and source in _CACHED_METADATA_SOURCES:
+        meta = cached
+    elif source == "devin":
         try:
             meta = devin_source.extract_metadata(path)
         except (ValueError, OSError, sqlite3.Error) as exc:
@@ -246,7 +255,13 @@ def _message_from_row(row: dict, source: str) -> tuple[Optional[str], str]:
     return role, codex_source._extract_text_from_message_content(payload.get("content"))
 
 
-def iter_messages(path, source):
+def iter_messages(path, source, admits=None):
+    """Yield (line, role, text) for every message a search can match in one file.
+
+    ``admits``, when given, is a ``line_prefilter``. A Claude or Kimi line it rejects is
+    not parsed: its message text, and any queue text it carries, cannot contain a term
+    either, so it could neither add a term nor a snippet. Line numbers are unchanged.
+    """
     if source == "pi":
         yield from pi_source.iter_messages(path)
         return
@@ -266,6 +281,8 @@ def iter_messages(path, source):
     queued, delivered = {}, {}
     with open(path, "r", encoding="utf-8", errors="replace") as handle:
         for line_number, raw in enumerate(handle, 1):
+            if admits is not None and not admits(raw):
+                continue
             try:
                 row = json.loads(raw)
             except ValueError:
@@ -290,6 +307,45 @@ def iter_messages(path, source):
         for line_number in line_numbers:
             if line_number not in unconfirmed:
                 yield line_number, claude_events.QUEUED_INPUT_ROLE, project_wake_words(text).strip()
+
+
+def _case_stable(form: str) -> bool:
+    """Whether ``form in line`` and ``form in line.lower()`` always agree.
+
+    True when no character of the form has case and none can appear in another
+    character's lowercase mapping. The one caseless character that does is U+0307, which
+    U+0130 lowercases into; tests/test_logbook_search_speed.py checks the whole Unicode
+    table so a future Python cannot change this silently. CJK text is case-stable, so a
+    Chinese or Japanese query skips lowercasing every line it reads.
+    """
+    return all(ch.lower() == ch == ch.upper() and ch != "\u0307" for ch in form)
+
+
+def line_prefilter(terms):
+    """A test for whether a raw JSONL line can hold any term, or None to read every line.
+
+    It is the dashboard matcher's rule (server._search_session): a term's text appears in
+    its raw line in one of server._raw_forms, compared lowercased. A term holding a
+    character JSON escapes cannot be found by substring, so such a query reads every line.
+    """
+    if any(c in term for term in terms for c in '"\\\n\r\t'):
+        return None
+    forms = {form.lower() for term in terms for form in server._raw_forms(term)}
+    exact = tuple(sorted(form for form in forms if _case_stable(form)))
+    folded = tuple(sorted(forms.difference(exact)))
+
+    def admits(line: str) -> bool:
+        for form in exact:
+            if form in line:
+                return True
+        if folded:
+            lowered = line.lower()
+            for form in folded:
+                if form in lowered:
+                    return True
+        return False
+
+    return admits
 
 
 def _parse_since(value: Optional[str]) -> Optional[float]:
@@ -335,6 +391,50 @@ def _project_id_terms(path: Path, terms: list[str]) -> set:
     return {value for value in ids if any(matches_project_id(term, [value]) for term in wanted)}
 
 
+# Sources whose scan-cache entry is stamped by the file's own mtime and size, so a current
+# entry is what a fresh read would produce. A Claude project path also draws on the cwd
+# history kept in that same cache, which search loads before reading anything, so both
+# answers use the same history. Antigravity and Devin entries are stamped by fingerprints
+# instead, and a Kimi session's folder is read from a separate state.json, so those three
+# are always read fresh.
+_SCAN_STAMPED_SOURCES = ("claude", "codex", "pi")
+# Of those, the ones whose whole metadata comes from the file alone, so a current entry can
+# replace extraction. A Codex title can come from the separate session roster, so Codex is
+# still extracted; the cache only filters it.
+_CACHED_METADATA_SOURCES = ("claude", "pi")
+
+
+def _current_scan_entry(path: Path) -> Optional[dict]:
+    """The dashboard scan cache's metadata for path, if it describes the file as it is now.
+
+    Searching used to extract metadata for every file that survived the text prefilter
+    (thousands on a large library) before --project and --since could reject any of them.
+    The scan cache holds the very same extract_metadata output, written by the dashboard,
+    and an entry is current while the file's mtime and size are unchanged - the rule the
+    dashboard's own incremental scan applies. Anything else returns None and the caller
+    reads the file as before. The CLI only reads the cache; it never writes it.
+    """
+    cached = server._cache.get(str(path))
+    # The entry names its source (a Claude entry carries none). session_metadata still
+    # checks the real source before reusing an entry, so this only has to be cheap.
+    if not cached or (cached.get("source") or "claude") not in _SCAN_STAMPED_SOURCES:
+        return None
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    if cached.get("mtime") != stat.st_mtime or cached.get("size") != stat.st_size:
+        return None
+    return cached
+
+
+def _fails_filters(meta: dict, project: Optional[str], since_ts: Optional[float]) -> bool:
+    """--project / --since, decided once for both fresh and cached metadata."""
+    if project and project.lower() not in (meta.get("project_path") or "").lower():
+        return True
+    return since_ts is not None and activity_time(meta) < since_ts
+
+
 def search_sessions(
     query: str,
     *,
@@ -350,7 +450,25 @@ def search_sessions(
     if not terms:
         raise SessionLookupError("search query must not be empty")
     since_ts = _parse_since(since)
+    admits = line_prefilter(terms)
     paths = _candidate_paths(source, include_subagents)
+    # Read-only: the CLI loads the dashboard's cache but never writes it. It used to be
+    # loaded at the first hit's conversation lookup, so a Claude file read before the first
+    # match had its project path picked without the cwd history and one read after it with
+    # that history; on one large library the two answers differed for 22% of files. Loading
+    # it first gives every file the dashboard's answer.
+    if not server._cache:
+        server.load_scan_cache()
+    scan_entries = {}
+    kept = []
+    for path in paths:
+        entry = _current_scan_entry(path)
+        if entry is not None:
+            if _fails_filters(entry, project, since_ts):
+                continue  # the same verdict session_metadata would reach, without the read
+            scan_entries[str(path)] = entry
+        kept.append(path)
+    paths = kept
 
     prefiltered = server._rg_prefilter(terms, paths)
     # Codex titles usually live outside transcript files, so ripgrep cannot see them.
@@ -386,6 +504,16 @@ def search_sessions(
         if path is not None:
             local_title_paths.add(str(path))
 
+    snapshot = []
+
+    def conversations():
+        # One view of conversation identity for the whole search. The server's own memo
+        # expires after a few seconds and recomputing it costs about a second on a large
+        # library, which a long search paid again and again.
+        if not snapshot:
+            snapshot.append(server._conversation_views()[0])
+        return snapshot[0]
+
     results = []
     for path in paths:
         inherited = codex_source.is_codex_path(path) and bool((codex_source._read_session_meta(path) or {}).get('history_base'))
@@ -396,12 +524,10 @@ def search_sessions(
                 and str(path) not in local_title_paths):
             continue
         try:
-            item = session_metadata(path)
+            item = session_metadata(path, scan_entries.get(str(path)))
         except SessionLookupError:
             continue
-        if project and project.lower() not in (item.get("project_path") or "").lower():
-            continue
-        if since_ts is not None and activity_time(item) < since_ts:
+        if _fails_filters(item, project, since_ts):
             continue
 
         # Metadata can identify a target during ordinary discovery, but a role-filtered
@@ -429,8 +555,10 @@ def search_sessions(
         if role == "any" and any(term in f"{custom_title} {title_override}".lower() for term in terms):
             snippets.append({"role": "title", "line": None, "text": display_title})
         try:
+            resolved = str(path.resolve())
             messages = (codex_history.iter_messages(path) if item['source'] == 'codex' else
-                        ((str(path.resolve()), line, role, text) for line, role, text in iter_messages(path, item['source'])))
+                        ((resolved, line, role, text)
+                         for line, role, text in iter_messages(path, item['source'], admits)))
             for evidence_path, line_number, message_role, text in messages:
                 if not text or message_role is None:
                     continue
@@ -458,7 +586,7 @@ def search_sessions(
             "id": item.get("id"),
             # Each hit keeps its own record id and line anchors; the conversation id only
             # says which conversation that evidence belongs to.
-            "conversation_id": (server.conversation_for_record(item.get("id")) or {}
+            "conversation_id": (conversations().get(item.get("id")) or {}
                                 ).get("conversation_id", item.get("id")),
             "slug": item.get("slug"),
             "source": item["source"],
@@ -1224,6 +1352,12 @@ def build_parser():
                        help="start at this human turn, spelled as the transcript prints it (U13 or 13)")
     turns.add_argument("--last-turns", type=int, metavar="N",
                        help="keep only the last N human turns and everything after them")
+    context.add_argument("--handoff", action="store_true",
+                         help="fit the snapshot into --budget characters for a handoff: recent "
+                              "turns verbatim, earlier turns reduced to the user's words and each "
+                              "turn's last assistant message, every cut named in the header")
+    context.add_argument("--budget", type=int, metavar="CHARS",
+                         help=f"character budget for --handoff (default {handoff.DEFAULT_BUDGET})")
 
     follow = sub.add_parser("follow", help="render from a previous cursor, repeating its line once")
     _add_target_filters(follow)
@@ -1364,7 +1498,9 @@ def main(argv=None) -> int:
             # `follow` shares this branch but takes no turn options: its cursor is a
             # continuation point, and a turn number is not one (a rewind renumbers).
             from_turn = getattr(args, "from_turn", None)
-            print(render_context(path,
+            if getattr(args, "budget", None) is not None and not getattr(args, "handoff", False):
+                raise ValueError("--budget only applies with --handoff")
+            snapshot = (render_context(path,
                                  first_turn=(anchored_transcript.parse_turn_ref(from_turn)
                                              if from_turn else None),
                                  last_turns=getattr(args, "last_turns", None),
@@ -1372,6 +1508,9 @@ def main(argv=None) -> int:
                                  cursor_source_path=args.cursor_source_path,
                                  target=target,
                                  delta=getattr(args, "delta", False)))
+            if getattr(args, "handoff", False):
+                snapshot, _ = handoff.fit(snapshot, args.budget or handoff.DEFAULT_BUDGET)
+            print(snapshot)
         elif args.command == "status":
             _print_json(status_for(path))
         elif args.command == "observe":

@@ -122,7 +122,7 @@ subagent layouts and per-project session-directory settings are not auto-discove
 - **Time decay** — a Session untouched for N days drops into 🕸 Dusty automatically (toggle 7 / 14 / 21 days in the UI).
 - **Star / Archive / Note** — lightweight organizing that persists to `~/.session-logbook/state.json`.
 - **Files panel** — browse a project's recently-changed files or fuzzy-find by name (`fd`-backed).
-- **Downloadable anchored transcript** — export a compact, navigable transcript with line-number anchors back to the original JSONL (useful for feeding a session to an agent for analysis).
+- **Hand a session to anything** — the export menu is organised by who receives it: a web or phone AI (copied; a long session is shortened to fit a chat, recent turns word for word), a tool on this machine (a file with line-number anchors back to the original JSONL), or a person (the full text). Every export masks secret-shaped strings first.
 - **One read-only Agent interface** — resolve a known Session, hand it to another Agent, retrieve only later additions, expand exact source lines, or search bounded history without running the dashboard.
 
 ## Where to go next
