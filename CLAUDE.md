@@ -276,7 +276,7 @@ launcher gets its own `backups/` next to its temp state file rather than no back
 | `sources/session_identity.py` `conversation_identity` / `merge_conversation_state` | the single home for conversation identity and for folding per-record personal state into the conversation's view. Change the merge policy here and nowhere else |
 | `sources/claude_desktop.py` `descriptor_memberships` | the raw, descriptor-level membership answer (prior CLI sessions + current, with rewind vs continuation), alongside the existing `annotate_sessions` rewind display fields |
 | `server.py` `compute_scope` / `_effective_archived` | backend scope (pure function, unit-tested); `_effective_archived` derives archived state (explicit state > Codex file location) |
-| `server.py` `load_scan_cache` / `save_scan_cache` / `CACHE_SCHEMA_VERSION` | persistent warm scan cache (`~/.session-logbook/scan-cache.json`): load on start + incremental scan. Bump the schema version on any meta-shape change **and on any fix that changes the values `extract_metadata` produces for already-scanned sessions** — a warm entry is only refreshed when the file's mtime changes, so an unbumped build serves the old value forever. Two rules about the number itself. (1) When two branches each bump N → N+1 for different shape changes, git merges them into one N+1 with no conflict and neither cache is right for the other build: the integrator must take N+2. That happened at 12, which is why the running build is at 13 and above; the comment at the constant records what each number covers. (2) Do not bump when the output is byte-identical — a bump forces a full cold rescan on the next start, which is the long health wait §10 explains |
+| `server.py` `load_scan_cache` / `save_scan_cache` / `CACHE_SCHEMA_VERSION`, `sources/scan_cache.py` | Warm scan cache at `~/.session-logbook/scan-cache.sqlite3`. The dashboard imports an existing `scan-cache.json` and leaves that file available for older builds. CLI lookups only read the cache. Bump `CACHE_SCHEMA_VERSION` when metadata fields or values change for already-scanned sessions. If two branches bump the same version for different changes, use the next unused version on integration. Keep the schema version when the metadata is equivalent since a bump forces a cold rescan (see §10). |
 | `server.py` `search_sessions` / `_text_prefilter` / `_rg_prefilter` / `_rg_matching_lines` / `_search_session` | full-text search (file prefilter over the search-text sidecars, raw-file ripgrep for any file without a fresh one → ripgrep streams only lines containing a term, JSON keys excluded → per-session AND match; whole-file Python fallback). See `docs/decisions/2026-09-19-search-matching-lines.md` |
 | `sources/search_text.py` | search-text sidecars (`~/.session-logbook/search-text/`, or `SESSION_LOGBOOK_SEARCH_TEXT`): per source file, the lowercased text the matchers can match, appended to as the file grows. Must stay a **superset** of what any matcher matches; `message_text` is shared with `_search_session` for that reason. Bump `FORMAT` when a matcher starts matching text it did not before. See `docs/decisions/2026-10-11-search-text-sidecars.md` |
 | `server.py` `list_recent_files` / `find_files_by_name` | Files panel backends |
@@ -381,8 +381,9 @@ that "must" move the count often moves it on no Session at all.
 
 To smoke a pre-merge build against real local session data, start it through a launcher that
 rebinds `server.STATE_FILE`, `server.SCAN_CACHE_FILE` and `server.SCAN_CACHE_BACKUP_DIR` to a temp
-directory first; otherwise the unreleased build writes into the production `~/.session-logbook/`
-state and cache.
+directory first. `SCAN_CACHE_FILE` identifies the legacy JSON and its SQLite sibling; both
+follow the override. Otherwise the unreleased build writes into the production
+`~/.session-logbook/` state and cache.
 
 Those three are no longer enough. Two more files live in the same state directory and are
 **not** module-level constants, so patching a `server.*` name does nothing for them: the

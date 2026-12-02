@@ -410,7 +410,7 @@ def _current_scan_entry(path: Path) -> Optional[dict]:
     Searching used to extract metadata for every file that survived the text prefilter
     (thousands on a large library) before --project and --since could reject any of them.
     The scan cache holds the very same extract_metadata output, written by the dashboard,
-    and an entry is current while the file's mtime and size are unchanged - the rule the
+    and an entry is current while its recorded file stamp is unchanged - the rule the
     dashboard's own incremental scan applies. Anything else returns None and the caller
     reads the file as before. The CLI only reads the cache; it never writes it.
     """
@@ -424,6 +424,9 @@ def _current_scan_entry(path: Path) -> Optional[dict]:
     except OSError:
         return None
     if cached.get("mtime") != stat.st_mtime or cached.get("size") != stat.st_size:
+        return None
+    signature = server._CLAUDE_STAMPS.get(str(path))
+    if signature is not None and signature != server._claude_stamp(stat):
         return None
     return cached
 
