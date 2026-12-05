@@ -98,6 +98,7 @@ Before shrinking a session, ask one question first: **who is the reduction for?*
 |---|---|---|---|---|
 | **Agent reading** (fed read-only analysis, expands back to the original on demand) | rendered anchored transcript (plain text) | `[U#]` for human turns + `[L#]` for the **original line number** — one jump and you're there | Claude + Codex + Kimi ✓ | `sources/anchored_transcript.py` via the web download or Agent CLI |
 | **Human reading** (review, clipboard) | token-optimized Markdown | None (read once, then discard) | All four sources ✓ | modal `export` button → `extract_transcript` |
+| **Reader without the Agent CLI** (web or phone chat, a local tool without the Skill, an agent whose context cannot hold the whole session) | the anchored transcript fitted to a character budget (handoff) — a selection over the agent artifact, not a new format | Kept for a local reader; stripped for a chat that cannot open the source | All sources ✓ | export menu → `/handoff`; `context --handoff` |
 | **Programmatic parsing** (structured re-assembly) | structured JSONL | call_id / turn_id | Codex only | No current product surface; the early trim attempt was superseded by render |
 
 Hard rules:

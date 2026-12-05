@@ -14,9 +14,11 @@ import sys
 import threading
 import time
 import urllib.parse
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Optional
 
 from sources import antigravity as ag_source
 from sources import anchored_transcript
@@ -33,7 +35,8 @@ from sources import devin as devin_source
 
 from sources import kimi as kimi_source
 from sources import pi as pi_source
-from sources import search_text
+from sources import handoff, redact
+from sources import scan_cache, search_text
 from sources import session_identity
 
 # ---------- Config ----------
@@ -68,7 +71,10 @@ BACKUP_RETENTION_DAYS = 30  # backup retention in days; older backups are auto-c
 # message, recent_msgs), which the CLI title reads.
 # 17: delivered Project relay attachments count as coordinator check-ins, so workers
 # with one human turn and a mid-turn check-in are no longer suspected one-shot runs.
-CACHE_SCHEMA_VERSION = 17
+# 18: Antigravity recovers truncated text and recognizes explicit user turns.
+# 19: Antigravity returns to the original single-turn filtering metadata.
+CACHE_SCHEMA_VERSION = 19
+# SCAN_CACHE_FILE is the legacy import path and also determines the SQLite cache path.
 SCAN_CACHE_FILE = Path.home() / ".session-logbook" / "scan-cache.json"
 # Legacy timestamped backups are pruned for backward compatibility. New backups are not
 # created because this cache is derived entirely from the original session sources.
@@ -164,12 +170,16 @@ _state_loaded = False
 _CWD_TRUTH_MAP = {}    # encoded_dir_name -> real_cwd
 _CWD_INDEX_SEEN = set()  # jsonl_path_str values already peeked; reused by incremental scanning
 _CWD_SEQ = {}  # jsonl_path_str -> list[str] order-preserving deduped cwd sequence for pick_project_path
+_CLAUDE_STAMPS = {}  # Full file identity; deliberately separate from the metadata shown to clients.
 # Codex stores most session titles outside each transcript. Persist the index version with
 # the scan cache so a rename can invalidate cached metadata even when the transcript mtime
 # itself does not change.
 _codex_session_index_mtime_ns = None
 # Mark dirty only when scanning actually changes the cache; frequent /api/sessions polling must not write repeatedly.
 _scan_cache_dirty = False
+_saved_scan_cache = (None, None)
+_reload_scan_cache = False
+_last_scan_result = None  # Reuse one result for overlapping refresh requests.
 # Bumped on every scan-cache mutation so derived views (conversation identity) know when
 # the underlying record set changed without diffing thousands of entries.
 _cache_generation = 0
@@ -354,10 +364,13 @@ def _prune_legacy_scan_cache_backups():
 def _scan_cache_payload():
     return {
         "schema_version": CACHE_SCHEMA_VERSION,
-        "cache": _cache,
-        "cwd_truth_map": _CWD_TRUTH_MAP,
+        # Scan code replaces entries instead of mutating them. Keep these maps for the
+        # next save so unchanged entries never need to be encoded or written again.
+        "cache": dict(_cache),
+        "cwd_truth_map": dict(_CWD_TRUTH_MAP),
         "cwd_index_seen": sorted(_CWD_INDEX_SEEN),
-        "cwd_seq": _CWD_SEQ,
+        "cwd_seq": dict(_CWD_SEQ),
+        "claude_stamps": dict(_CLAUDE_STAMPS),
         "codex_session_index_mtime_ns": _codex_session_index_mtime_ns,
     }
 
@@ -371,6 +384,7 @@ def _validate_scan_cache_payload(payload):
     truth = payload.get("cwd_truth_map")
     seen = payload.get("cwd_index_seen")
     seq = payload.get("cwd_seq")
+    stamps = payload.get("claude_stamps", {})
     codex_index_mtime = payload.get("codex_session_index_mtime_ns")
     if not isinstance(cache, dict):
         return False, "cache is not an object"
@@ -389,49 +403,64 @@ def _validate_scan_cache_payload(payload):
         return False, "cwd_seq is not a string-list map"
     if codex_index_mtime is not None and not isinstance(codex_index_mtime, int):
         return False, "codex_session_index_mtime_ns is not an integer or null"
+    if not isinstance(stamps, dict) or not all(
+        isinstance(k, str) and isinstance(v, list) and len(v) == 5
+        and all(isinstance(part, int) for part in v) for k, v in stamps.items()
+    ):
+        return False, "claude_stamps is not a file signature map"
     return True, ""
 
 
 def load_scan_cache():
-    """Restore the warm scan cache from disk. Any failure returns False so the caller falls back to a full scan."""
-    global _cache, _CWD_TRUTH_MAP, _CWD_INDEX_SEEN, _CWD_SEQ
-    global _codex_session_index_mtime_ns, _scan_cache_dirty, _cache_generation
-    if not SCAN_CACHE_FILE.exists():
-        return False
-    try:
-        payload = json.loads(SCAN_CACHE_FILE.read_text(encoding="utf-8"))
-    except Exception as e:
-        print(f"[warn] failed to load scan cache from {SCAN_CACHE_FILE}: {e}", file=sys.stderr)
-        return False
+    """Restore the warm cache from SQLite or an existing JSON cache, without writing."""
+    with _SCAN_LOCK:
+        return _load_scan_cache_locked()
 
-    ok, reason = _validate_scan_cache_payload(payload)
-    if not ok:
-        if reason == "schema version mismatch":
-            got = payload.get("schema_version") if isinstance(payload, dict) else None
-            print(
-                f"[info] scan cache schema mismatch: got {got}, "
-                f"want {CACHE_SCHEMA_VERSION}; forcing full rescan.",
-                file=sys.stderr,
-            )
-        else:
-            print(f"[warn] invalid scan cache at {SCAN_CACHE_FILE}: {reason}", file=sys.stderr)
+
+def _load_scan_cache_locked():
+    global _cache, _CWD_TRUTH_MAP, _CWD_INDEX_SEEN, _CWD_SEQ, _CLAUDE_STAMPS
+    global _codex_session_index_mtime_ns, _scan_cache_dirty, _saved_scan_cache, _cache_generation
+    db = SCAN_CACHE_FILE.with_suffix(".sqlite3")
+    for path, read in ((db, scan_cache.read),
+                       (SCAN_CACHE_FILE, lambda p: json.loads(p.read_text(encoding="utf-8")))):
+        if not path.is_file():
+            continue
+        try:
+            payload = read(path)
+        except (OSError, sqlite3.Error, ValueError, KeyError) as e:
+            print(f"[warn] failed to load scan cache from {path}: {e}", file=sys.stderr)
+            continue
+        ok, reason = _validate_scan_cache_payload(payload)
+        if ok:
+            break
+        print(f"[info] scan cache at {path} cannot be used: {reason}", file=sys.stderr)
+    else:
         return False
 
     _cache = dict(payload["cache"])
     _CWD_TRUTH_MAP = dict(payload["cwd_truth_map"])
     _CWD_INDEX_SEEN = set(payload["cwd_index_seen"])
     _CWD_SEQ = {k: list(v) for k, v in payload["cwd_seq"].items()}
+    _CLAUDE_STAMPS = dict(payload.get("claude_stamps", {}))
     _codex_session_index_mtime_ns = payload["codex_session_index_mtime_ns"]
     _DECODE_DIR_CACHE.clear()
-    _scan_cache_dirty = False
+    _saved_scan_cache = (db, payload if path == db else None)
+    _scan_cache_dirty = path != db  # The dashboard imports legacy data on its next save.
     _cache_generation += 1  # a wholesale cache replacement invalidates every derived view
     return True
 
 
 def save_scan_cache():
-    """Persist the warm scan cache. Skip when it is not dirty to avoid write amplification from polling."""
-    global _scan_cache_dirty
-    if not _scan_cache_dirty:
+    """Flush changed cache entries under the same lock that protects scanning."""
+    with _SCAN_LOCK:
+        return _save_scan_cache_locked()
+
+
+def _save_scan_cache_locked():
+    global _scan_cache_dirty, _saved_scan_cache, _reload_scan_cache
+    db = SCAN_CACHE_FILE.with_suffix(".sqlite3")
+    previous_db, previous_payload = _saved_scan_cache
+    if not _scan_cache_dirty and (db != previous_db or db.is_file()):
         return False
     payload = _scan_cache_payload()
     ok, reason = _validate_scan_cache_payload(payload)
@@ -439,15 +468,17 @@ def save_scan_cache():
         print(f"[critical] save_scan_cache refused: {reason}", file=sys.stderr)
         return False
     try:
-        SCAN_CACHE_FILE.parent.mkdir(parents=True, exist_ok=True)
-        tmp = SCAN_CACHE_FILE.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(SCAN_CACHE_FILE)
+        payload["storage_generation"] = scan_cache.write(
+            db, payload, previous_payload if db == previous_db else None)
+        _saved_scan_cache = (db, payload)
         _scan_cache_dirty = False
         _prune_legacy_scan_cache_backups()
         return True
-    except Exception as e:
-        print(f"[warn] failed to save scan cache to {SCAN_CACHE_FILE}: {e}", file=sys.stderr)
+    except scan_cache.SnapshotChanged:
+        _reload_scan_cache = True
+        return False
+    except (OSError, sqlite3.Error, ValueError, TypeError, KeyError) as e:
+        print(f"[warn] failed to save scan cache to {db}: {e}", file=sys.stderr)
         return False
 
 
@@ -524,32 +555,16 @@ def _index_cwd(cwd: str):
 
 
 def _collect_cwds(jsonl_path: Path):
-    """Scan the full jsonl and collect every cwd, deduped while preserving file order.
+    """Read the full Claude facts once and cache its order-preserving cwd history."""
+    facts = _scan_claude_facts(jsonl_path, include_cwds=True)
+    _set_cwd_sequence(str(jsonl_path), facts.cwds)
+    return facts.cwds
 
-    Also cache the sequence into _CWD_SEQ for pick_project_path so extract_metadata does
-    not scan again. Cold-start total cost is around 1s in measured data (200MB / 40k
-    lines); after incremental scanning, the next run is essentially zero.
-    """
-    cwds_seq = []  # order-preserving
-    seen = set()
-    try:
-        with open(jsonl_path, "r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                try:
-                    obj = json.loads(line)
-                except Exception:
-                    continue
-                cwd = obj.get("cwd")
-                if cwd and cwd not in seen:
-                    seen.add(cwd)
-                    cwds_seq.append(cwd)
-    except Exception:
-        pass
-    key = str(jsonl_path)
-    if _CWD_SEQ.get(key) != cwds_seq:
-        _CWD_SEQ[key] = cwds_seq
+
+def _set_cwd_sequence(key, sequence):
+    if _CWD_SEQ.get(key) != sequence:
+        _CWD_SEQ[key] = sequence
         _mark_scan_cache_dirty()
-    return cwds_seq
 
 
 def _rebuild_cwd_truth_map_from_seq():
@@ -569,6 +584,9 @@ def _rebuild_cwd_truth_map_from_seq():
 
 def _remove_cwd_index_for_path(key: str):
     removed = False
+    if key in _CLAUDE_STAMPS:
+        del _CLAUDE_STAMPS[key]
+        removed = True
     if key in _CWD_INDEX_SEEN:
         _CWD_INDEX_SEEN.remove(key)
         removed = True
@@ -587,35 +605,55 @@ def _build_cwd_map(force: bool = False):
     fallback can see ground truth and does not cache the wrong path when a cwd-less worktree
     session is extracted first.
     """
+    changed, seen = {}, set()
     if not PROJECTS_DIR.exists():
-        return
+        return changed, seen
     cwd_seq_changed = False
     for project_dir in PROJECTS_DIR.iterdir():
         if not project_dir.is_dir():
             continue
         for jsonl_path in project_dir.glob("*.jsonl"):
             key = str(jsonl_path)
+            seen.add(key)
             try:
-                cur_mtime = jsonl_path.stat().st_mtime
+                stamp = jsonl_path.stat()
             except FileNotFoundError:
                 continue
             cached = _cache.get(key)
+            signature = _claude_stamp(stamp)
             unchanged = (
                 cached is not None
-                and cached.get("mtime") == cur_mtime
+                and not cached.get("parse_error")
+                and cached.get("mtime") == stamp.st_mtime
+                and cached.get("size") == stamp.st_size
+                and _CLAUDE_STAMPS.get(key, signature) == signature
                 and key in _CWD_INDEX_SEEN
             )
             if not force and unchanged:
+                if key not in _CLAUDE_STAMPS:  # Adopt the legacy warm cache without rereading.
+                    _CLAUDE_STAMPS[key] = signature
+                    _mark_scan_cache_dirty()
                 continue
-            old_seq = _CWD_SEQ.get(key)
+            try:
+                facts = _scan_claude_facts(jsonl_path, include_cwds=True)
+                if signature != _claude_stamp(jsonl_path.stat()):
+                    continue
+            except OSError:
+                continue  # The previous cache entry stays in place and is retried.
+            changed[key] = (signature, facts)
             if key not in _CWD_INDEX_SEEN:
                 _mark_scan_cache_dirty()
             _CWD_INDEX_SEEN.add(key)
-            cwds = _collect_cwds(jsonl_path)
-            if old_seq != cwds:
+            if _CWD_SEQ.get(key) != facts.cwds:
+                _set_cwd_sequence(key, facts.cwds)
                 cwd_seq_changed = True
     if cwd_seq_changed:
         _rebuild_cwd_truth_map_from_seq()
+    return changed, seen
+
+
+def _claude_stamp(stat):
+    return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
 
 
 # ---------- project_path selection ----------
@@ -764,70 +802,69 @@ def _clean_custom_title(raw):
     return s
 
 
-def _scan_title_and_compactions(jsonl_path: Path):
-    """One full pass for the effective custom title and for compaction lineage.
+@dataclass(frozen=True)
+class _ClaudeScanFacts:
+    cwds: list
+    title: Optional[str]
+    external_parents: list
+    single_turn: bool
 
-    Each /title call appends a {"type":"custom-title","customTitle":"..."} row; the last one
-    is the currently effective title. A compaction appends a compact_boundary row whose
-    logicalParentUuid names the last record before the compaction. Almost always that record
-    is in this same file, but Claude Code sometimes starts a new file at a compaction, and
-    then the boundary is the only native pointer back to the earlier half of the
-    conversation. Both answers come from one pass because both need every line, and the
-    result is cached in the scan cache by mtime.
 
-    Returns (title, external_parent_uuids). A uuid is "external" only after a second pass has
-    confirmed it is nowhere in this file; that second pass runs for the roughly two percent of
-    files that carry a boundary at all.
-    """
-    title_needle = b'"type":"custom-title"'
-    boundary_needle = b'"compact_boundary"'
-    last, boundaries = None, []
-    try:
-        with open(jsonl_path, "rb") as f:
-            offset = 0
-            for line in f:
-                start, offset = offset, offset + len(line)
-                if title_needle in line:
-                    try:
-                        d = normalize_record(json.loads(line))
-                    except Exception:
-                        d = {}
-                    if d.get("type") == "custom-title":
-                        cleaned = _clean_custom_title(d.get("customTitle"))
-                        if cleaned:
-                            last = cleaned
-                    continue
-                if boundary_needle not in line:
-                    continue
+_UUID_FIELD = re.compile(rb'"uuid"\s*:\s*"([^"\r\n]*)"')
+_CLAUDE_TITLE = b'"type":"custom-title"'
+_CLAUDE_BOUNDARY = b'"compact_boundary"'
+
+
+def _scan_claude_facts(jsonl_path: Path, *, include_cwds=False):
+    """Gather every whole-file fact in one forward pass over changed Claude sessions."""
+    title, external = None, []
+    cwds, earlier_uuids = {}, set()
+    turns, checked_in = 0, False
+    with open(jsonl_path, "rb") as stream:
+        for line in stream:
+            has_title = _CLAUDE_TITLE in line
+            has_boundary = _CLAUDE_BOUNDARY in line
+            if include_cwds or has_title or has_boundary:
                 try:
-                    d = json.loads(line)
-                except Exception:
-                    continue
-                if not isinstance(d, dict) or d.get("subtype") != "compact_boundary":
-                    continue
-                parent = d.get("logicalParentUuid")
-                if isinstance(parent, str) and parent:
-                    boundaries.append((parent, start))
-    except Exception:
-        return None, []
-    if not boundaries:
-        return last, []
-    # "In this file" means "written into this file before the boundary". A uuid that only
-    # turns up further down was not there when the compaction happened, so it is not what
-    # the boundary points at -- and reading the whole file would wrongly call the
-    # conversation self-contained and lose the link.
-    external = []
+                    record = json.loads(line)
+                except UnicodeDecodeError:  # cwd and turn counting use replacement decoding.
+                    try:
+                        record = json.loads(line.decode("utf-8", errors="replace")) if include_cwds else None
+                    except ValueError:
+                        record = None
+                    has_title = has_boundary = False
+                except ValueError:
+                    record = None
+                if isinstance(record, dict):
+                    if include_cwds:
+                        cwd = record.get("cwd")
+                        if isinstance(cwd, str) and cwd:
+                            cwds[cwd] = None
+                        if turns < 2 and not checked_in:
+                            if _selection_user_turn(record):
+                                turns += 1
+                            elif is_project_checkin(record):
+                                checked_in = True
+                    if has_title and record.get("type") == "custom-title":
+                        title = _clean_custom_title(record.get("customTitle")) or title
+                    elif has_boundary and not has_title and record.get("subtype") == "compact_boundary":
+                        parent = record.get("logicalParentUuid")
+                        if (isinstance(parent, str) and parent and parent not in external
+                                and parent.encode("utf-8", "ignore") not in earlier_uuids):
+                            external.append(parent)
+            # A uuid at or after this boundary did not exist when it was written.
+            if b'"uuid"' in line:
+                earlier_uuids.update(_UUID_FIELD.findall(line))
+    return _ClaudeScanFacts(list(cwds), title, external, turns == 1 and not checked_in)
+
+
+def _scan_title_and_compactions(jsonl_path: Path):
+    """Return the last title and compaction links to records outside this transcript."""
     try:
-        with open(jsonl_path, "rb") as f:
-            for parent, start in boundaries:
-                if parent in external:
-                    continue
-                f.seek(0)
-                if not _uuid_pattern(parent).search(f.read(start)):
-                    external.append(parent)
-    except Exception:
-        return last, []
-    return last, external
+        facts = _scan_claude_facts(jsonl_path)
+    except OSError:
+        return None, []
+    return facts.title, facts.external_parents
 
 
 def _uuid_pattern(uuid):
@@ -850,7 +887,7 @@ def _selection_user_turn(record):
     return bool(anchored_user_text(record))
 
 
-def extract_metadata(jsonl_path: Path):
+def extract_metadata(jsonl_path: Path, *, scan_facts=None):
     """Read jsonl head (first user message) plus tail, then merge a conversation preview.
 
     Key design: collect the recent N user and assistant messages on separate tracks, then
@@ -942,22 +979,10 @@ def extract_metadata(jsonl_path: Path):
     single_turn = user_turn_count == 1 and not checked_in
     if size > TAIL_BUFFER and not selected_branch:
         if user_turn_count < 2 and not checked_in:
-            observed = 0
             try:
-                with jsonl_path.open(encoding="utf-8", errors="replace") as full:
-                    for raw in full:
-                        try:
-                            record = json.loads(raw)
-                        except ValueError:
-                            continue
-                        if _selection_user_turn(record):
-                            observed += 1
-                            if observed >= 2:
-                                break
-                        elif is_project_checkin(record):
-                            checked_in = True
-                            break
-                single_turn = observed == 1 and not checked_in
+                if scan_facts is None:
+                    scan_facts = _scan_claude_facts(jsonl_path, include_cwds=True)
+                single_turn = scan_facts.single_turn
             except OSError:
                 single_turn = None
         user_turn_count = max(user_turn_count, 2)
@@ -1060,7 +1085,10 @@ def extract_metadata(jsonl_path: Path):
     all_tail = tail_users + tail_asts + tail_qas
     all_tail.sort(key=lambda m: m.get("ts") or "")
 
-    custom_title, compaction_parents = _scan_title_and_compactions(jsonl_path)
+    if scan_facts is None:
+        custom_title, compaction_parents = _scan_title_and_compactions(jsonl_path)
+    else:
+        custom_title, compaction_parents = scan_facts.title, scan_facts.external_parents
 
     # Prepend first_user_msg unless it is already in tail_users for a short session
     recent_msgs = []
@@ -1198,6 +1226,8 @@ def file_fingerprint(path) -> str:
         return codex_history.fingerprint(path)
     if Path(PROJECTS_DIR).resolve() in Path(path).resolve().parents:
         return claude_history.describe(path)['history_fingerprint']
+    if ag_source.is_antigravity_path(path):
+        return ag_source.source_fingerprint(Path(path))
     st = os.stat(path)
     version = f"{st.st_mtime_ns}:{st.st_size}"
     return version
@@ -1413,6 +1443,86 @@ def extract_transcript(jsonl_path: Path) -> str:
     return header + '\n' + '\n'.join(out_blocks)
 
 
+# Reader budgets for a handoff, in characters. Web: what a chat window reliably takes when
+# pasted. Local: a file a tool on this machine reads. See sources/handoff.py and
+# docs/decisions/2026-11-30-handoff-version.md.
+HANDOFF_WEB_BUDGET = handoff.DEFAULT_BUDGET
+HANDOFF_LOCAL_BUDGET = 300_000
+_SOURCE_LABELS = {"claude": "Claude Code", "codex": "Codex", "kimi": "Kimi Code", "pi": "Pi",
+                  "antigravity": "Antigravity", "devin": "Devin"}
+
+
+def markdown_transcript(jsonl_path: Path) -> str:
+    """The human-readable Markdown export for any source."""
+    if devin_source.is_devin_path(jsonl_path):
+        return devin_source.extract_transcript(jsonl_path)
+    if codex_source.is_codex_path(jsonl_path):
+        return codex_source.extract_transcript(jsonl_path)
+    if ag_source.is_antigravity_path(jsonl_path):
+        return ag_source.extract_transcript(jsonl_path)
+    if kimi_source.is_kimi_path(jsonl_path):
+        return kimi_source.extract_transcript(jsonl_path)
+    if pi_source.is_pi_path(jsonl_path):
+        return pi_source.extract_transcript(jsonl_path)
+    return extract_transcript(jsonl_path)
+
+
+def anchored_body(jsonl_path: Path):
+    """(source, anchored transcript body) for any source, without the download header."""
+    if devin_source.is_devin_path(jsonl_path):
+        return "devin", devin_source.render_context(jsonl_path)
+    if codex_source.is_codex_path(jsonl_path):
+        return "codex", anchored_transcript.render_codex(jsonl_path)
+    if ag_source.is_antigravity_path(jsonl_path):
+        return "antigravity", anchored_transcript.render_antigravity(jsonl_path)
+    if kimi_source.is_kimi_path(jsonl_path):
+        return "kimi", anchored_transcript.render_kimi(jsonl_path)
+    if pi_source.is_pi_path(jsonl_path):
+        return "pi", anchored_transcript.render_pi(jsonl_path)
+    return "claude", anchored_transcript.render_claude(jsonl_path)
+
+
+def anchored_download(jsonl_path: Path):
+    """(source, anchored transcript with its self-describing header).
+
+    The header goes on the download artifact only, never into the render body, which keeps
+    byte-level parity with the offline pipeline. Devin's renderer carries its own header.
+    """
+    src, body = anchored_body(jsonl_path)
+    text = body if src == "devin" else anchored_transcript.digest_header(jsonl_path, src) + "\n\n" + body
+    return src, text
+
+
+def handoff_text(jsonl_path: Path, reader: str = "web"):
+    """`(text, info)`: the session sized for a reader without the Agent CLI.
+
+    `web`: the Markdown export when it fits the chat budget; otherwise the anchored transcript
+    compacted by `handoff.fit` with source anchors removed, since that reader cannot open them.
+    `local`: the anchored download, compacted only when it exceeds the local budget.
+    """
+    if reader == "local":
+        _, text = anchored_download(jsonl_path)
+        return handoff.fit(text, HANDOFF_LOCAL_BUDGET)
+    markdown = markdown_transcript(jsonl_path)
+    if len(markdown) <= HANDOFF_WEB_BUDGET:
+        return markdown, {"mode": "full", "budget": HANDOFF_WEB_BUDGET,
+                          "chars": len(markdown), "full_chars": len(markdown)}
+    src, body = anchored_body(jsonl_path)
+    label = _SOURCE_LABELS.get(src, src)
+    head_room = 300
+    text, info = handoff.fit(body, HANDOFF_WEB_BUDGET - head_room, anchored=False)
+    if info["mode"] == "full":
+        # Dropping tool-output previews was enough; every message is still complete.
+        head = (f"# HANDOFF of a {label} agent session. Every message is complete; tool output "
+                f"is reduced to a status line. Read it, then continue the work it describes.\n")
+    else:
+        head = (f"# HANDOFF of a {label} agent session, shortened to fit a chat window. Read it, "
+                f"then continue the work it describes.\n")
+    text = head + handoff.strip_anchors(text)
+    info.update(chars=len(text), full_chars=len(markdown), budget=HANDOFF_WEB_BUDGET)
+    return text, info
+
+
 def get_or_generate_brief(sid: str, jsonl_path: Path, transcript_text: str):
     """Core brief cache: reuse on content-hash (size+mtime) hit, regenerate otherwise.
 
@@ -1544,9 +1654,10 @@ def _find_jsonl(session_id, resolve_conversation=True):
     if p is not None:
         return p
     # Antigravity filesystem fallback; id is the brain directory name
-    ag_tp = ag_source.AG_BRAIN / session_id / ".system_generated" / "logs" / "transcript.jsonl"
-    if ag_tp.exists():
-        return ag_tp
+    for root in ag_source.brain_roots():
+        ag_tp = root / session_id / ".system_generated" / "logs" / "transcript.jsonl"
+        if ag_tp.is_file():
+            return ag_tp
     # Kimi filesystem fallback; id is the session directory name (session_<uuid>)
     kimi_wire = kimi_source.find_wire_by_session_id(session_id)
     if kimi_wire is not None:
@@ -1598,19 +1709,23 @@ def compute_scope(session_meta, state_entry, now=None):
 
 
 # ---------- Scanning ----------
-def scan_sessions(force=False):
+def scan_sessions(force=False, *, coalesce=False):
     """Scan all Claude + Codex sessions, update cache incrementally, and return items by descending mtime."""
-    global _search_snapshot, _last_scan_at
+    global _search_snapshot, _last_scan_at, _last_scan_result
+    previous = _last_scan_result
     with _SCAN_LOCK:
+        if coalesce and not force and previous is not _last_scan_result:
+            return _last_scan_result  # A scan finished while this request waited.
         items = _scan_sessions_locked(force)
         _search_snapshot = list(_cache.items())
         _last_scan_at = time.time()
+        _last_scan_result = items
         return items
 
 
 def _background_scan():
     try:
-        scan_sessions()
+        scan_sessions(coalesce=True)
     except Exception as e:  # a failed refresh must not kill the thread silently
         print(f"[reader] background scan failed: {type(e).__name__}: {e}", file=sys.stderr)
     finally:
@@ -1651,7 +1766,7 @@ def _reader_items():
     return sorted(items, key=activity_time, reverse=True)
 
 
-def _read_metadata(extract, path):
+def _read_metadata(extract, path, **kwargs):
     """Run one source's metadata reader; a file that cannot be read now returns None.
 
     A transcript that an agent is writing at this moment can change under the reader,
@@ -1660,7 +1775,7 @@ def _read_metadata(extract, path):
     previous cache entry in place with its old mtime, so the next scan reads it again.
     """
     try:
-        return extract(path)
+        return extract(path, **kwargs)
     except Exception as exc:  # one file must never take down the list
         print(f"[warn] skipped a session this scan, will retry: {type(exc).__name__}: {exc}",
               file=sys.stderr)
@@ -1668,41 +1783,40 @@ def _read_metadata(extract, path):
 
 
 def _scan_sessions_locked(force):
-    global _codex_session_index_mtime_ns
+    global _codex_session_index_mtime_ns, _reload_scan_cache
+    if _reload_scan_cache:
+        _load_scan_cache_locked()
+        _reload_scan_cache = False
     if force:
-        if _cache or _CWD_TRUTH_MAP or _CWD_INDEX_SEEN or _CWD_SEQ:
+        if _cache or _CWD_TRUTH_MAP or _CWD_INDEX_SEEN or _CWD_SEQ or _CLAUDE_STAMPS:
             _mark_scan_cache_dirty()
         _cache.clear()
         _CWD_TRUTH_MAP.clear()
         _CWD_INDEX_SEEN.clear()
         _CWD_SEQ.clear()
+        _CLAUDE_STAMPS.clear()
         _DECODE_DIR_CACHE.clear()
 
     # --- Claude paths ---
-    claude_seen = set()
-    if PROJECTS_DIR.exists():
-        # Pass 1: prebuild the cwd reverse table incrementally, skipping jsonl files already
-        # peeked. This must come first so later extract_metadata fallback can see ground truth;
-        # otherwise a cwd-less orphan worktree session can be disambiguated by filesystem and
-        # cached under the wrong path.
-        _build_cwd_map(force)
-
-        for project_dir in PROJECTS_DIR.iterdir():
-            if not project_dir.is_dir():
+    # Build the cwd reverse table before extracting previews: a cwd-less orphan can
+    # need another session's recorded cwd to resolve its project directory.
+    changed, claude_seen = _build_cwd_map(force)
+    for key, (signature, facts) in changed.items():
+        jsonl_path = Path(key)
+        try:
+            if signature != _claude_stamp(jsonl_path.stat()):
                 continue
-            for jsonl_path in project_dir.glob("*.jsonl"):
-                key = str(jsonl_path)
-                claude_seen.add(key)
-                try:
-                    cur_mtime = jsonl_path.stat().st_mtime
-                except FileNotFoundError:
-                    continue
-                cached = _cache.get(key)
-                if force or cached is None or cached.get("mtime") != cur_mtime:
-                    meta = _read_metadata(extract_metadata, jsonl_path)
-                    if meta and _cache.get(key) != meta:
-                        _cache[key] = meta
-                        _mark_scan_cache_dirty()
+            meta = _read_metadata(extract_metadata, jsonl_path, scan_facts=facts)
+            if signature != _claude_stamp(jsonl_path.stat()):
+                continue
+        except FileNotFoundError:
+            continue
+        if meta and _cache.get(key) != meta:
+            _cache[key] = meta
+            _mark_scan_cache_dirty()
+        if meta and not meta.get("parse_error") and _CLAUDE_STAMPS.get(key) != signature:
+            _CLAUDE_STAMPS[key] = signature
+            _mark_scan_cache_dirty()
 
     # --- Codex paths ---
     current_codex_index_mtime_ns = codex_source.session_index_mtime_ns()
@@ -1743,11 +1857,11 @@ def _scan_sessions_locked(force):
         key = str(jsonl_path)
         ag_seen.add(key)
         try:
-            cur_mtime = jsonl_path.stat().st_mtime
+            fingerprint = ag_source.source_fingerprint(jsonl_path)
         except FileNotFoundError:
             continue
         cached = _cache.get(key)
-        if force or cached is None or cached.get("mtime") != cur_mtime:
+        if force or cached is None or cached.get("antigravity_fingerprint") != fingerprint:
             meta = _read_metadata(ag_source.extract_metadata, jsonl_path)
             if meta and _cache.get(key) != meta:
                 _cache[key] = meta
@@ -2054,7 +2168,7 @@ def enriched_sessions():
     record's fields. Superseded records keep their own values: they are evidence of what the
     user did to that file, not a second opinion about the conversation.
     """
-    items = scan_sessions()
+    items = scan_sessions(coalesce=True)
     import time as _time
     now = _time.time()
     result = []
@@ -2165,7 +2279,7 @@ def _search_session(jsonl_path: Path, terms: list[str], session_meta: dict = Non
     terms is a lowercase search-term list with AND semantics: every term must appear in the
     same session to count as a hit. Return [] for no match.
 
-    lines, when given, replaces reading a Claude, Antigravity or Kimi file: the
+    lines, when given, replaces reading a Claude, legacy Antigravity or Kimi file: the
     (physical line number, raw line) pairs that contain at least one term, in file order.
     Every other line is skipped by the line prefilter below anyway, so the result is the
     same. The line number is what lets Antigravity drop rows a rewind abandoned. Other
@@ -2245,7 +2359,9 @@ def _search_session(jsonl_path: Path, terms: list[str], session_meta: dict = Non
 
     # An Antigravity rewind abandons earlier rows inside the same file. Search the live
     # history only, in line with the reader and with the other branching sources.
-    skip_lines = ag_source.abandoned_line_numbers(jsonl_path) if is_ag else frozenset()
+    ag_full = ag_source.full_transcript_path(jsonl_path) if is_ag else None
+    skip_lines = (ag_source.abandoned_line_numbers(jsonl_path)
+                  if is_ag and ag_full is None else frozenset())
 
     # Text the person typed into the queue is findable even when nothing proves the agent
     # ever received it - losing your own words because the agent missed them is the worse
@@ -2260,21 +2376,15 @@ def _search_session(jsonl_path: Path, terms: list[str], session_meta: dict = Non
 
     try:
         with contextlib.ExitStack() as stack:
-            f = lines if lines is not None else enumerate(stack.enter_context(
-                open(jsonl_path, "r", encoding="utf-8", errors="replace")), 1)
-            for line_number, line in f:
-                if line_number in skip_lines:
-                    continue
-                # Supplied lines were already selected by ripgrep for containing a term.
-                if prefilter_safe and lines is None:
-                    line_lower = line.lower()
-                    if not any(form in line_lower for form in raw_forms):
-                        continue
-                try:
-                    d = normalize_record(json.loads(line))
-                except Exception:
-                    continue
+            if ag_full is not None:
+                records = (row for _, row in ag_source.live_history(jsonl_path)[0])
+            else:
+                f = lines if lines is not None else enumerate(stack.enter_context(
+                    open(jsonl_path, "r", encoding="utf-8", errors="replace")), 1)
+                records = _matching_search_records(
+                    f, skip_lines, raw_forms if prefilter_safe and lines is None else ())
 
+            for d in records:
                 t = d.get("type")
                 handed_over = claude_events.delivered_text(d)
                 if handed_over is not None:
@@ -2351,6 +2461,20 @@ def _search_session(jsonl_path: Path, terms: list[str], session_meta: dict = Non
     return snippets
 
 
+def _matching_search_records(lines, skip_lines, raw_forms):
+    for number, line in lines:
+        if number in skip_lines:
+            continue
+        if raw_forms:
+            line_lower = line.lower()
+            if not any(form in line_lower for form in raw_forms):
+                continue
+        try:
+            yield normalize_record(json.loads(line))
+        except Exception:
+            continue
+
+
 def _snippet_around(text, term):
     """The SEARCH_SNIPPET_CONTEXT window around a term, with ellipses where it was cut."""
     idx = text.lower().find(term)
@@ -2415,6 +2539,15 @@ def _rg_prefilter(terms, paths):
         _warn_search_fallback("ripgrep executable not found")
         return None
     path_strs = [str(p) for p in paths if not devin_source.is_devin_path(p)]
+    # Different terms can live in different copies. Map each file's hits back to
+    # the primary transcript before intersecting the per-term candidate sets.
+    companions = {}
+    for path in map(Path, path_strs):
+        if path.name == "transcript.jsonl" and ag_source.is_antigravity_path(path):
+            full = ag_source.full_transcript_path(path)
+            if full is not None:
+                companions[str(full)] = str(path)
+    path_strs.extend(companions)
     if not path_strs:
         return set()
     candidate = None  # None = unconstrained so far; intersect per term to implement AND
@@ -2431,7 +2564,7 @@ def _rg_prefilter(terms, paths):
         # Later terms only need the files every earlier term was found in: a two-word
         # query used to read the whole library once per word.
         if candidate is not None:
-            path_strs = [p for p in path_strs if p in candidate]
+            path_strs = [p for p in path_strs if companions.get(p, p) in candidate]
         for path_str in path_strs:
             arg_bytes = len(os.fsencode(path_str)) + 1
             if batch and batch_bytes + arg_bytes > RIPGREP_ARG_CHUNK_BYTES:
@@ -2461,6 +2594,7 @@ def _rg_prefilter(terms, paths):
             term_hits.update(
                 ln for ln in r.stdout.decode("utf-8", "replace").splitlines() if ln
             )
+        term_hits = {companions.get(p, p) for p in term_hits}
         candidate = term_hits if candidate is None else (candidate & term_hits)
         if not candidate:
             break  # one term already has no intersection, so AND result is empty
@@ -2489,19 +2623,21 @@ def _search_text_dir():
 def _search_text_items(paths):
     """(source path string, kind) for every path that gets a sidecar.
 
-    Devin is a database and Pi selects a branch over the whole file; both stay on their
-    existing paths (they are a few megabytes here).
+    Devin, Pi and Antigravity are handled outside the sidecars. Antigravity's
+    searchable content can change when its companion changes independently.
     """
     items = []
     roots = (str(codex_source.CODEX_ROOT), str(codex_source.CODEX_ARCHIVED_ROOT),
-             str(pi_source.PI_SESSIONS_ROOT), str(devin_source.DEVIN_ROOT))
+             str(pi_source.PI_SESSIONS_ROOT), str(devin_source.DEVIN_ROOT),
+             *map(str, ag_source.brain_roots()))
     for p in paths:
         key = (str(p), roots)
         kind = _SEARCH_TEXT_KINDS.get(key)
         if kind is None:
             if len(_SEARCH_TEXT_KINDS) > 100_000:
                 _SEARCH_TEXT_KINDS.clear()
-            if devin_source.is_devin_path(p) or _is_pi_path(p):
+            if (devin_source.is_devin_path(p) or _is_pi_path(p)
+                    or (Path(p).name == "transcript.jsonl" and ag_source.is_antigravity_path(p))):
                 kind = ""
             else:
                 kind = "codex" if codex_source.is_codex_path(p) else "generic"
@@ -3056,7 +3192,9 @@ def _search_slice(terms, ordered, context=None):
         entries, line_chains = [], {}
         for meta, jsonl_path in candidates:
             key = str(jsonl_path)
-            if devin_source.is_devin_path(jsonl_path) or _is_pi_path(jsonl_path):
+            if (devin_source.is_devin_path(jsonl_path) or _is_pi_path(jsonl_path)
+                    or (meta.get("source") == "antigravity"
+                        and ag_source.full_transcript_path(jsonl_path) is not None)):
                 entries.append((meta, jsonl_path, "full"))
             elif codex_source.is_codex_path(jsonl_path):
                 if jsonl_path in inherited:
@@ -3761,18 +3899,7 @@ class Handler(BaseHTTPRequestHandler):
             if not jsonl:
                 return self._send_bytes(404, "Session not found", "text/plain; charset=utf-8")
             try:
-                if devin_source.is_devin_path(jsonl):
-                    text = devin_source.extract_transcript(jsonl)
-                elif codex_source.is_codex_path(jsonl):
-                    text = codex_source.extract_transcript(jsonl)
-                elif ag_source.is_antigravity_path(jsonl):
-                    text = ag_source.extract_transcript(jsonl)
-                elif kimi_source.is_kimi_path(jsonl):
-                    text = kimi_source.extract_transcript(jsonl)
-                elif pi_source.is_pi_path(jsonl):
-                    text = pi_source.extract_transcript(jsonl)
-                else:
-                    text = extract_transcript(jsonl)
+                text = markdown_transcript(jsonl)
                 brief_param = (qs.get('brief') or ['0'])[0].lower()
                 headers = {}
                 if brief_param in ('1', 'true', 'yes'):
@@ -3786,6 +3913,8 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     headers['X-Brief-Status'] = status
                     headers['X-Brief-Generated-At'] = when
+                text, masked = redact.mask(text)
+                headers['X-Redacted'] = str(masked)
                 return self._send_bytes(
                     200, text, "text/plain; charset=utf-8",
                     extra_headers=headers,
@@ -3805,37 +3934,48 @@ class Handler(BaseHTTPRequestHandler):
             if not jsonl:
                 return self._send_bytes(404, "Session not found", "text/plain; charset=utf-8")
             try:
-                # Self-describing header so a cold recipient, such as another agent without
-                # repository context, can understand anchor semantics and source positions from
-                # this .txt alone. Only prepend it to the download artifact, not render body,
-                # preserving byte-level parity with the offline pipeline.
-                if devin_source.is_devin_path(jsonl):
-                    src = "devin"
-                    body = devin_source.render_context(jsonl)
-                elif codex_source.is_codex_path(jsonl):
-                    src = "codex"
-                    body = anchored_transcript.render_codex(jsonl)
-                elif ag_source.is_antigravity_path(jsonl):
-                    src = "antigravity"
-                    body = anchored_transcript.render_antigravity(jsonl)
-                elif kimi_source.is_kimi_path(jsonl):
-                    src = "kimi"
-                    body = anchored_transcript.render_kimi(jsonl)
-                elif pi_source.is_pi_path(jsonl):
-                    src = "pi"
-                    body = anchored_transcript.render_pi(jsonl)
-                else:
-                    src = "claude"
-                    body = anchored_transcript.render_claude(jsonl)
-                text = body if src == "devin" else anchored_transcript.digest_header(jsonl, src) + "\n\n" + body
+                _, text = anchored_download(jsonl)
+                text, masked = redact.mask(text)
                 fname = f"{sid}.anchored.txt"
                 return self._send_bytes(
                     200, text, "text/plain; charset=utf-8",
                     extra_headers={
                         "Content-Disposition": f'attachment; filename="{fname}"',
                         "Cache-Control": "no-cache",
+                        "X-Redacted": str(masked),
                     },
                 )
+            except Exception as e:
+                return self._send_bytes(500, f"Error: {e}", "text/plain; charset=utf-8")
+
+        # Handoff: the session sized for a reader that cannot use the Agent CLI. `for=web`
+        # is pasted into a chat (Markdown when it fits, else compacted with anchors removed);
+        # `for=local` is a file for a tool on this machine (anchored, compacted only when it
+        # would not fit). See sources/handoff.py.
+        hm = re.match(r"^/api/sessions/([^/]+)/handoff$", path)
+        if hm:
+            sid = urllib.parse.unquote(hm.group(1))
+            reader = (qs.get('for') or ['web'])[0]
+            if reader not in ('web', 'local'):
+                return self._send_bytes(400, "for must be web or local", "text/plain; charset=utf-8")
+            jsonl = _find_jsonl(sid)
+            if not jsonl:
+                return self._send_bytes(404, "Session not found", "text/plain; charset=utf-8")
+            try:
+                text, info = handoff_text(jsonl, reader)
+                text, masked = redact.mask(text)
+                headers = {
+                    "Cache-Control": "no-cache",
+                    "X-Handoff-Mode": info["mode"],
+                    "X-Handoff-Chars": str(len(text)),
+                    "X-Full-Chars": str(info["full_chars"]),
+                    "X-Handoff-Recent": str(info.get("recent") or ""),
+                    "X-Handoff-Turns": str(info.get("turns") or ""),
+                    "X-Redacted": str(masked),
+                }
+                if reader == 'local':
+                    headers["Content-Disposition"] = f'attachment; filename="{sid}.handoff.txt"'
+                return self._send_bytes(200, text, "text/plain; charset=utf-8", extra_headers=headers)
             except Exception as e:
                 return self._send_bytes(500, f"Error: {e}", "text/plain; charset=utf-8")
 

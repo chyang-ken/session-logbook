@@ -424,20 +424,27 @@ class ExtractConversationTests(unittest.TestCase):
             os.unlink(path)
 
     def test_extract_transcript_handles_view_image_output(self):
-        """Run one real file to confirm view_image does not stop total_lines early.
-        Skip when this fixture is not present under ~/.codex/sessions, such as in CI.
-        """
-        target = Path.home() / ".codex" / "sessions" / "2026" / "04" / "22" / "rollout-2026-04-22T22-22-13-019db8c9-e83f-7850-a705-f82a7f8bd8e2.jsonl"
-        if not target.exists():
-            self.skipTest("real session fixture not present locally")
-        text = codex.extract_transcript(target)
-        # Raw lines should be close to the real line count, around 3650, not the view_image line 71
-        import re
-        m = re.search(r"Raw lines: (\d+)", text)
-        self.assertIsNotNone(m)
-        self.assertGreater(int(m.group(1)), 1000, "transcript stopped early on view_image")
-        # SUBAGENT_SPAWN should appear; this session has Averroes and Hypatia
+        """Image results must not truncate a long export or drop later worker events."""
+        rows = [json.loads(line) for line in
+                (FIXTURES / "with_subagent_spawn.jsonl").read_text().splitlines()]
+        meta, user, worker, assistant, complete = rows
+        tool = {"type": "response_item", "payload": {
+            "type": "function_call", "name": "view_image", "call_id": "image", "arguments": "{}"}}
+        result = {"type": "response_item", "payload": {
+            "type": "function_call_output", "call_id": "image",
+            "output": [{"type": "input_image", "image_url": "data:image/png;base64,AAAA"}]}}
+        second_worker = {"type": "event_msg", "payload": {
+            "type": "collab_agent_spawn_end", "new_agent_nickname": "Second worker"}}
+        rows = [meta, user, tool, result] + [{"type": "turn_context", "payload": {}}] * 1000
+        rows.extend([worker, second_worker, assistant, complete])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "rollout-synthetic.jsonl"
+            path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+            text = codex.extract_transcript(path)
+        self.assertIn(f"Raw lines: {len(rows)}\n", text)
+        self.assertIn("[image]", text)
         self.assertEqual(text.count("## SUBAGENT_SPAWN"), 2)
+        self.assertIn("Worker finished, results are in ocr.md", text)
 
     def test_extract_transcript_basic(self):
         text = codex.extract_transcript(FIXTURES / "basic_main.jsonl")

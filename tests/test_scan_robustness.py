@@ -33,17 +33,21 @@ class ScanRobustnessTest(unittest.TestCase):
         for source in (server.codex_source, server.ag_source, server.kimi_source,
                        server.pi_source, server.devin_source):
             stack.enter_context(mock.patch.object(source, 'scan_sessions', return_value=[]))
-        stack.enter_context(mock.patch.object(server, '_build_cwd_map'))
         stack.enter_context(mock.patch.object(server, '_cache', {}))
+        stack.enter_context(mock.patch.object(server, '_CWD_TRUTH_MAP', {}))
+        stack.enter_context(mock.patch.object(server, '_CWD_SEQ', {}))
+        stack.enter_context(mock.patch.object(server, '_CWD_INDEX_SEEN', set()))
+        stack.enter_context(mock.patch.object(server, '_CLAUDE_STAMPS', {}))
         stack.enter_context(mock.patch.object(server, 'save_scan_cache'))
 
     @staticmethod
-    def meta(path):
-        return {'id': path.stem, 'jsonl_path': str(path), 'mtime': path.stat().st_mtime,
+    def meta(path, **kwargs):
+        st = path.stat()
+        return {'id': path.stem, 'jsonl_path': str(path), 'mtime': st.st_mtime, 'size': st.st_size,
                 'project_path': '/Users/alice/my-app'}
 
     def test_a_file_that_cannot_be_read_now_does_not_fail_the_list(self):
-        def extract(path):
+        def extract(path, **kwargs):
             if path == self.busy:
                 raise ValueError('Claude source changed during indexing; retry the read')
             return self.meta(path)
@@ -99,6 +103,38 @@ class ScanRobustnessTest(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(peak, 1)
         self.assertNotIn('gone', {m.get('id') for m in server._cache.values()})
+
+    def test_overlapping_refreshes_share_one_scan_result(self):
+        lock = threading.RLock()
+        joined = threading.Event()
+        guard = threading.Lock()
+        attempted = 0
+
+        class NotifyingLock:
+            def __enter__(self):
+                nonlocal attempted
+                with guard:
+                    attempted += 1
+                    if attempted == 4:
+                        joined.set()
+                return lock.__enter__()
+
+            def __exit__(self, *exc):
+                return lock.__exit__(*exc)
+
+        results = []
+        threads = [threading.Thread(target=lambda: results.append(server.scan_sessions(coalesce=True)))
+                   for _ in range(4)]
+        with mock.patch.object(server, '_SCAN_LOCK', NotifyingLock()), \
+                mock.patch.object(server, '_scan_sessions_locked', return_value=[]) as scan:
+            with lock:
+                for thread in threads:
+                    thread.start()
+                self.assertTrue(joined.wait(5))
+            for thread in threads:
+                thread.join(5)
+            self.assertEqual(len(results), 4)
+            scan.assert_called_once_with(False)
 
 
 class UnexpectedErrorAnswersTest(unittest.TestCase):

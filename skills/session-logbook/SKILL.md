@@ -1,9 +1,16 @@
 ---
 name: session-logbook
 description: >
-  Use local Claude Code (including Claude Projects), Codex, Kimi Code, Antigravity, Devin Local, and Pi session records when the user wants an Agent to absorb
-  another Session, follow new work, inspect evidence, locate a past Session, or mine patterns
-  across Session history. Read-only: never modify, move, resume, message, or spawn Sessions.
+  Read-only handler for local Agent session records across Claude Code (including Claude Projects),
+  Codex, Kimi Code, Antigravity, Devin Local, and Pi. Trigger whenever the target is a local
+  session or its raw log—regardless of what the user wants to do with it (summarize, review,
+  inspect, search, follow, trace, or hand off)—including session file paths
+  (`.codex/sessions/.../rollout-*.jsonl`, `.claude/projects/.../*.jsonl`,
+  `.gemini/antigravity/brain/.../transcript*.jsonl`, `.kimi-code/sessions/.../wire.jsonl`),
+  session links/URIs (`codex://threads/...`, `conversation://...`), session/thread/message IDs
+  (UUIDs, `cmsg_...`), or references to past or other local sessions. Always use this instead of
+  reading raw session files directly. Read-only: never modify, move, resume, message, or spawn
+  Sessions.
 ---
 
 # Session Logbook
@@ -20,6 +27,10 @@ python3 scripts/session_logbook.py <command> ...
 
 ## Route the request by the user's outcome
 
+- **Normalize links and URIs first:** CLI commands take a bare Session or conversation ID
+  (such as a UUID or `cmsg_...`), an exact local log path, or a search query. When given a
+  client link or URI (such as `codex://threads/<id>`, `conversation://<id>`, or a dashboard
+  URL with `?session=<id>`), extract the bare ID first and pass that as `<target>`.
 - **Known Session handed to this Agent:** run `context <ID-or-path>`. Read the anchored
   transcript as context. Expand only necessary `[L#]` evidence with `evidence`.
 - **Only the end of a Session (catching up, not absorbing):** add `--last-turns N` to
@@ -27,6 +38,13 @@ python3 scripts/session_logbook.py <command> ...
   by the `[U#]` the transcript prints, and the reply reports `TURN_SLICE` and
   `OMITTED_BEFORE_SLICE`, so never present a slice as the whole Session. A turn number is
   local to one transcript -- to follow new work, keep using `NEXT_CURSOR` with `follow`.
+- **Whole Session too long for this Agent's context:** add `--handoff` to `context` (and
+  `--budget CHARS` to change the default 100000). Recent turns stay verbatim; earlier turns
+  keep what the user said and each turn's last assistant message; the oldest turns, except
+  the first, are dropped only if still needed. Every cut is named in `# HANDOFF_*` header
+  lines and every kept item keeps its `[L#]`, so expand what matters with `evidence`.
+  Treat USER lines as the user's decisions and ASSISTANT lines as proposals the user may not
+  have accepted. A transcript that already fits comes back unchanged.
 - **No target yet (what has been active lately?):** run `recent --since 6h`. It lists
   Sessions newest first with title, project, source and the dashboard's selection hints.
   Single-turn Sessions are hidden as *suspected* automated runs, not proven ones; add
@@ -113,6 +131,9 @@ python3 scripts/session_logbook.py context '<target>'
 
 # Only the last 3 human turns and everything after them
 python3 scripts/session_logbook.py context '<target>' --last-turns 3
+
+# The whole Session fitted to a reading budget (recent turns verbatim, earlier ones condensed)
+python3 scripts/session_logbook.py context '<target>' --handoff --budget 100000
 
 # Start from the previous cursor; its line is deliberately repeated once
 python3 scripts/session_logbook.py follow '<target>' --cursor-line 427
