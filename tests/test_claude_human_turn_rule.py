@@ -99,7 +99,7 @@ class HumanTurnRuleTests(unittest.TestCase):
         notice = '<side-sessions-event>Session state changed</side-sessions-event>'
         rows = [user('Original request', 1, sessionId=parent),
                 user(notice, 2, parentUuid='u1'),
-                user('<!-- source -->First own prompt <ref>copied material</ref>', 3, parentUuid='u2'),
+                user('<!-- reply 1 -->\nFirst own prompt <ref>\ncopied material\n</ref>', 3, parentUuid='u2'),
                 user(notice, 4, parentUuid='u3')]
         data = server.extract_conversation(self.write(rows))
         users = [t for t in data['turns'] if t['type'] == 'user']
@@ -108,6 +108,16 @@ class HumanTurnRuleTests(unittest.TestCase):
         self.assertEqual(summary['first'], 'First own prompt')
         self.assertEqual(summary['latest'], 'First own prompt')
         self.assertEqual(summary['shared'], 'Original request')
+
+    def test_branch_preview_preserves_html_and_code_outside_recognized_voice_markup(self):
+        ordinary = 'Explain <!-- keep this --> and the <ref>literal</ref> in this example.'
+        html = 'The tag is <ref>\nmy example\n</ref>.'
+        code = '```html\n<!-- attach -->\n<ref>\nexample\n</ref>\n```'
+        for body in [ordinary, html, code, '<!-- reply --> is HTML syntax']:
+            self.assertEqual(server._branch_preview({'text': body}, 500), body)
+        wrapped = '<!-- reply 2 -->\n' + code + '\n<!-- attach -->\nMy answer <ref>\nquoted context\n</ref>'
+        self.assertEqual(server._branch_preview({'text': wrapped}, 500), code + '\nMy answer')
+        self.assertEqual(server._branch_preview({'text': '<!-- reply -->\n' + ordinary}, 500), ordinary)
 
     def kinds(self, path):
         return [t['type'] for t in self.turns(path)]

@@ -1339,18 +1339,35 @@ _BRANCH_SUMMARIES = OrderedDict()
 _BRANCH_SUMMARY_LOCK = threading.Lock()
 
 
-_BRANCH_PREVIEW_MARKUP = re.compile(r"<!--.*?-->|<ref>.*?</ref>", re.DOTALL)
+_BRANCH_VOICE_MARKER = re.compile(r"^[ \t]*<!--[ \t]*(?:reply(?:[ \t]+[0-9]+)?|attach)[ \t]*-->[ \t]*$", re.M)
+_BRANCH_VOICE_REF = re.compile(r"<ref>\r?\n.*?\r?\n</ref>", re.S)
+_BRANCH_CODE_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
 def _branch_preview(turn, length):
     if not turn.get("branch_user_verified", True):
         return ""
     text = turn.get("text", "")
-    # Formatting from voice input and quoted context can consume the entire
-    # excerpt. Preserve a literal markup-only message and the original reader.
-    if "<!--" in text or "<ref>" in text:
-        text = _BRANCH_PREVIEW_MARKUP.sub("", text).strip() or text
-    return text[:length]
+    if not _BRANCH_VOICE_MARKER.match(text.lstrip()):
+        return text[:length]
+    # Only a known, standalone voice marker identifies the wrapper. Inside it,
+    # quoted blocks have tag-delimited newlines; inline XML and code stay intact.
+    pieces, prose, fence = [], [], ""
+    for line in text.splitlines(keepends=True):
+        marker = _BRANCH_CODE_FENCE.match(line)
+        if marker and not fence:
+            pieces.append(_BRANCH_VOICE_REF.sub("", "".join(prose)))
+            prose.clear()
+            fence = marker[1]
+            pieces.append(line)
+        elif fence:
+            pieces.append(line)
+            if marker and line.strip() == marker[1] and marker[1].startswith(fence):
+                fence = ""
+        elif not _BRANCH_VOICE_MARKER.fullmatch(line.rstrip("\r\n")):
+            prose.append(line)
+    pieces.append(_BRANCH_VOICE_REF.sub("", "".join(prose)))
+    return "".join(pieces).strip()[:length]
 
 
 def branch_summary(conv):
