@@ -108,7 +108,7 @@ class ClaudeAppendTest(unittest.TestCase):
                 reads.append(stream)
             return stream
 
-        with mock.patch.object(server, "open", counted):
+        with mock.patch.object(server, "open", counted), mock.patch.object(Path, "open", counted):
             item, = server.scan_sessions(force=force)
         return item, sum(stream.count for stream in reads)
 
@@ -130,6 +130,21 @@ class ClaudeAppendTest(unittest.TestCase):
                 self.assertFalse(item["single_turn"])
                 self.assertEqual(item["recent_msgs"][0]["text"], "opening request")
                 self.assertEqual(item["recent_msgs"][-1]["text"], "new request")
+
+    def test_nested_fork_keeps_its_direct_parent_without_rereading_inherited_rows(self):
+        grandparent = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+        parent = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        with self.path.open("wb") as stream:
+            stream.write(row(type="user", sessionId=grandparent, message={"content": "shared"}))
+            inherited = padded(row(type="progress", sessionId=parent), 8192)
+            for _ in range(256):
+                stream.write(inherited)
+        self.scan(force=True)
+        self.append(row(type="user", sessionId=self.path.stem, message={"content": "branch"}))
+        item, count = self.scan()
+        self.assertEqual(item["copied_from_record_id"], parent)
+        self.assertLess(count, server.TAIL_BUFFER + 32 * 1024)
+        self.assertEqual(item, self.scan(force=True)[0])
 
     def test_fallbacks(self):
         for scenario in ("replace", "truncate", "same size", "rewrite sampled prefix and grow",

@@ -819,6 +819,8 @@ class _ClaudeScanFacts:
     head_lines: int
     head_session_id: Optional[str]
     first_user_msg: Optional[dict]
+    copied_from_record_id: Optional[str] = None
+    reached_own_records: bool = False
 
     @property
     def single_turn(self):
@@ -855,10 +857,10 @@ def _scan_changed_claude(path, stamp, previous):
                 and stamp[3] >= previous.stamp[3] and stamp[4] >= previous.stamp[4]
                 and _prefix_samples(stream, previous.offset) == previous.samples):
             stream.seek(previous.offset)
-            result = _read_claude_facts(stream, True, previous.facts)
+            result = _read_claude_facts(stream, path.stem, True, previous.facts)
         if result is None:
             stream.seek(0)
-            result = _read_claude_facts(stream, True)
+            result = _read_claude_facts(stream, path.stem, True)
         facts, offset, complete = result
         # Small transcripts already fit in the preview read. Warm an append cursor only
         # for larger ones; missing process-local cursors rebuild on the next change.
@@ -870,21 +872,22 @@ def _scan_changed_claude(path, stamp, previous):
 
 def _scan_claude_facts(jsonl_path: Path, *, include_cwds=False):
     with open(jsonl_path, "rb") as stream:
-        return _read_claude_facts(stream, include_cwds)[0]
+        return _read_claude_facts(stream, jsonl_path.stem, include_cwds)[0]
 
 
-def _read_claude_facts(stream, include_cwds, previous=None):
+def _read_claude_facts(stream, session_id, include_cwds, previous=None):
     """Return facts at EOF and at the last newline. None requests a full UUID history."""
     base = previous or _ClaudeScanFacts([], None, [], 0, False, 0, None, None)
     cwds, external = dict.fromkeys(base.cwds), list(base.external_parents)
     title, turns, checked_in = base.title, base.turns, base.checked_in
     head_lines, head_id, first_user = base.head_lines, base.head_session_id, base.first_user_msg
+    parent_id, reached_own = base.copied_from_record_id, base.reached_own_records
     earlier_uuids = set()
     offset, complete = stream.tell(), None
 
     def snapshot():
         return _ClaudeScanFacts(list(cwds), title, list(external), turns, checked_in,
-                                head_lines, head_id, first_user)
+                                head_lines, head_id, first_user, parent_id, reached_own)
 
     for line in stream:
         if not line.endswith(b"\n"):
@@ -919,8 +922,17 @@ def _read_claude_facts(stream, include_cwds, previous=None):
                             turns += 1
                         elif is_project_checkin(record):
                             checked_in = True
-                    if head_lines == 0 and strict_json and isinstance(record.get("sessionId"), str):
-                        head_id = record["sessionId"] or None
+                    if strict_json and not reached_own:
+                        owner = record.get("sessionId")
+                        if isinstance(owner, str) and owner:
+                            if head_lines == 0:
+                                head_id = owner
+                            if owner == session_id:
+                                reached_own = True
+                            elif head_id:
+                                # A nested fork inherits several stamps. Keep the last
+                                # one before the first row written by this session.
+                                parent_id = owner
                     if head_lines < 500 and first_user is None and strict_json:
                         first_user = _first_user_preview(normalize_record(record))
                 if has_title and record.get("type") == "custom-title":
@@ -1004,6 +1016,8 @@ def extract_metadata(jsonl_path: Path, *, scan_facts=None):
                 f.seek(0)
                 # 1) Read the file head first to capture the first user message as the opener
                 first_user_msg = _extract_first_user_msg(f)
+                if head_session_id and head_session_id != session_id:
+                    scan_facts = _scan_claude_facts(jsonl_path, include_cwds=True)
 
             # 2) Then read the tail
             if size > TAIL_BUFFER:
@@ -1196,6 +1210,7 @@ def extract_metadata(jsonl_path: Path, *, scan_facts=None):
         "single_turn": single_turn,
         "custom_title": custom_title,
         "head_session_id": head_session_id,
+        "copied_from_record_id": scan_facts.copied_from_record_id if scan_facts else None,
         "compaction_parent_uuids": compaction_parents,
     }
 
