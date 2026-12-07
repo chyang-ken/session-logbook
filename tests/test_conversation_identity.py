@@ -171,6 +171,18 @@ class ConversationIdentityTests(Fixture):
         self.assertEqual(items[R2]['conversation_id'], R2)
         self.assertEqual(items[R1]['conversation_id'], R1)
 
+    def test_branch_family_keeps_nested_forks_and_collapses_continuations(self):
+        cards = [self.card(R1), self.card(R2, head_session_id=R1),
+                 self.card(R3, head_session_id=R1, copied_from_record_id=R2),
+                 self.card(R4), self.card(R5)]
+        items = self.by_id(cards, links=[(R4, R2)])
+        self.assertTrue(items[R1]['branch_children'])
+        self.assertEqual(items[R4]['branch_parent_id'], R1)
+        self.assertEqual(items[R4]['branch_record_id'], R2)
+        self.assertTrue(items[R4]['branch_children'])
+        self.assertEqual(items[R3]['branch_parent_id'], items[R4]['conversation_id'])
+        self.assertNotIn('branch_children', items[R5])
+
     def test_rule_3_fork_descriptor_exposes_lineage_without_merging(self):
         self.descriptor(forkedFromSessionId=OTHER_CONVERSATION)
         items = self.by_id([self.card(R3)])

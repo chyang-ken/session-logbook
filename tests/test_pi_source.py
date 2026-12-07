@@ -67,6 +67,21 @@ class PiTests(unittest.TestCase):
         self.assertEqual(session_identity.relationship(self.path, "pi"), (False, None))
         self.assertFalse(session_identity.selection_metadata(meta)["is_subagent"])
 
+    def test_fork_boundary_requires_shared_entries_and_a_new_child(self):
+        header, _, branch, _ = pi.read_session(self.path)
+        parent_row = branch[0][1]
+        path = self.path.with_name('fork.jsonl')
+        rows = [dict(header, id='fork', parentSession=str(self.path)), parent_row,
+                {'type': 'message', 'id': 'own', 'parentId': parent_row['id'],
+                 'message': {'role': 'user', 'content': 'Branch request'}}]
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        items = session_identity.conversation_identity([pi.extract_metadata(p) for p in (self.path, path)])
+        self.assertEqual(items[1]['branch_parent_id'], SID)
+        self.assertEqual(pi.extract_conversation(path, SID)['fork_user_index'], 1)
+        rows[1] = dict(parent_row, message={'role': 'user', 'content': 'Different'})
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        self.assertIsNone(pi.extract_conversation(path, SID)['fork_user_index'])
+
     def test_file_rewrite_does_not_change_activity(self):
         before = pi.extract_metadata(self.path)
         self.assertNotEqual(before["activity_at"], before["mtime"])
@@ -154,6 +169,11 @@ class PiTests(unittest.TestCase):
                 base = "/api/sessions/" + SID
                 conv = json.loads(request(base + "/conversation"))
                 self.assertEqual(conv["source"], "pi")
+                preview = json.loads(request(base + "/conversation?branch_summary=1"))
+                self.assertEqual(preview["latest"], [t["text"] for t in conv["turns"] if t["type"] == "user"][-1])
+                self.assertEqual(preview["first"], "")
+                with mock.patch.object(pi, "extract_conversation", side_effect=AssertionError("cache miss")):
+                    self.assertEqual(json.loads(request(base + "/conversation?branch_summary=1")), preview)
                 self.assertIn("[U1] [L2]", request(base + "/anchored"))
                 self.assertTrue(json.loads(request(base + "/conversation?fingerprint=" + conv["fingerprint"]))["unchanged"])
                 request(base + "/title", {"title_override": "Remember fruit"})

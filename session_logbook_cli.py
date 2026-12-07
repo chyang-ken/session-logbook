@@ -13,6 +13,9 @@ import json
 import sqlite3
 import re
 import sys
+import subprocess
+import webbrowser
+from urllib.parse import urlencode
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterable, Optional
@@ -1329,12 +1332,44 @@ def _add_target_filters(parser: argparse.ArgumentParser) -> None:
                              "work and are left out by default")
 
 
+def open_clipboard_search(port):
+    """Open the dashboard's ordinary search without interpreting the clipboard as a command."""
+    if sys.platform == "darwin":
+        result = subprocess.run(["pbpaste", "-Prefer", "txt"], capture_output=True)
+        if result.returncode:
+            raise ValueError("Could not read the system clipboard")
+        query = result.stdout.decode("utf-8")
+    else:
+        try:
+            import tkinter as tk
+        except ImportError as exc:
+            raise ValueError("Reading the system clipboard requires tkinter on this platform") from exc
+        try:
+            root = tk.Tk()
+        except tk.TclError as exc:
+            raise ValueError("Could not connect to the system clipboard") from exc
+        root.withdraw()
+        try:
+            query = root.clipboard_get()
+        except tk.TclError:
+            query = ""
+        finally:
+            root.destroy()
+    url = f"http://{server.HOST}:{port}/?" + urlencode({"q": query})
+    if not webbrowser.open(url, new=2):
+        raise ValueError("Could not open the dashboard in the default browser")
+
+
 def build_parser():
     """The command surface, built separately so tests can inspect it without parsing."""
     parser = argparse.ArgumentParser(
         description="Read, hand off, follow, audit, and search local Agent sessions."
     )
     sub = parser.add_subparsers(dest="command", required=True)
+
+    opener = sub.add_parser("open-search", help="open dashboard search with the system clipboard")
+    opener.add_argument("--port", type=server._port_arg, default=server.PORT,
+                        help=f"local dashboard port (default: {server.PORT})")
 
     locate = sub.add_parser("locate", help="resolve a target to one transcript")
     _add_target_filters(locate)
@@ -1459,6 +1494,10 @@ def _print_json(value) -> None:
 def main(argv=None) -> int:
     args = parse_args(argv)
     try:
+        if args.command == "open-search":
+            open_clipboard_search(args.port)
+            return 0
+
         if args.command == "search":
             _print_json(search_sessions(
                 args.query,

@@ -138,6 +138,7 @@ def extract_metadata(path):
     recent = [{**m, "text": m["text"][:500], "is_first": bool(users and m is users[0])}
               for m in messages if m["line"] in recent_lines]
     return {**_facts(header, rows, branch), "jsonl_path": str(path),
+            "pi_parent_path": header.get("parentSession"),
             "mtime": stat.st_mtime, "mtime_iso": datetime.fromtimestamp(stat.st_mtime, timezone.utc).isoformat(),
             **activity_fields((m["ts"] for m in messages), stat.st_mtime),
             "size": stat.st_size, "source": "pi", "cli_version": None,
@@ -195,7 +196,39 @@ def collect_turns(branch):
     return turns
 
 
-def extract_conversation(path):
+def _fork_user_index(path, header, branch, turns, parent_id):
+    reference = header.get('parentSession')
+    if not parent_id or not isinstance(reference, str):
+        return None
+    parent = (Path(path).parent / reference).resolve()
+    if not is_pi_path(parent):
+        return None
+    try:
+        parent_header, rows, _, _ = read_session(parent)
+    except (OSError, ValueError):
+        return None
+    if parent_header['id'] != parent_id:
+        return None
+    indexed = {row.get('id'): row for _, row in rows if row.get('id')}
+    last_shared = None
+    own_lines = set()
+    for line, row in branch:
+        key = row.get('id')
+        if not key:
+            return None
+        if key in indexed:
+            if own_lines or indexed[key] != row:
+                return None
+            last_shared = key
+        else:
+            if not own_lines and (not last_shared or row.get('parentId') != last_shared):
+                return None
+            own_lines.add(line)
+    users = (t for t in turns if t['type'] == 'user')
+    return next((i for i, turn in enumerate(users) if turn['line'] in own_lines), None)
+
+
+def extract_conversation(path, parent_id=None):
     from sources.anchored_transcript import trunc
     header, rows, branch, total = read_session(path)
     turns = collect_turns(branch)
@@ -205,7 +238,8 @@ def extract_conversation(path):
             turn["result"] = trunc(turn["result"], 1500)
         else:
             turn["text"] = trunc(turn["text"], 5000 if turn["type"] == "user" else 10000)
-    return {**_facts(header, rows, branch), "source": "pi", "total_lines": total, "turns": turns}
+    return {**_facts(header, rows, branch), "source": "pi", "total_lines": total, "turns": turns,
+            "fork_user_index": _fork_user_index(path, header, branch, turns, parent_id)}
 
 
 def extract_transcript(path):

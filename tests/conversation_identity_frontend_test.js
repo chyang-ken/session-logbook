@@ -233,5 +233,41 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
   run(`assert.deepEqual(posted, [], 'cancelling must not write');
        assert.deepEqual(toasts, []);`);
 
+  vm.runInContext(section('function branchRows(', 'function openBranchTree('), context);
+  run(`
+    setItems([{id:'root', branch_children:true}, {id:'left', branch_parent_id:'root'},
+              {id:'right', branch_parent_id:'root'}, {id:'leaf', branch_parent_id:'left'},
+              {id:'unrelated'}]);
+    for (const current of ['root', 'left', 'leaf']) {
+      const rows = branchRows(current);
+      assert.deepEqual(rows.map(r => [r.key, r.depth, r.count]),
+                       [['root',0,2], ['left',1,1], ['leaf',2,0], ['right',1,0]]);
+      assert.deepEqual(rows.filter(r => r.current).map(r => r.key), [current]);
+    }
+  `);
+  const jump = vm.createContext({assert});
+  vm.runInContext(section('function jumpToFork(', 'function closeConversation('), jump);
+  vm.runInContext(`
+    let jumped = [], warnings = 0;
+    const $convNav = {total:3, goto:i=>jumped.push(i)};
+    const $conv = {querySelector:()=>null}, toast = ()=>warnings++;
+    jumpToFork({id:'child',fork_user_index:1});
+    jumpToFork({id:'unknown',fork_user_index:null});
+    assert.deepEqual(jumped,[1]); assert.equal(warnings,1);
+  `, jump);
+  for (const query of ['two + & words', 'line one\nline two', '']) {
+    const route = vm.createContext({assert, URLSearchParams, query});
+    vm.runInContext(`
+      const state = {q:'old saved query', sectionClosed:new Set(['old'])};
+      const location = {search:'?' + new URLSearchParams({q:query})};
+      const $search = {value:'', focus(){this.focused=true;}};
+      const syncSearchClear = ()=>{}, saveUIState = ()=>{};
+    `, route);
+    vm.runInContext(section('const searchRoute =', '// ---------- Source filter'), route);
+    vm.runInContext(`
+      assert.equal($search.value,query); assert.equal(state.q,query.trim());
+      assert.equal(!!$search.focused,!query); assert.equal(state.sectionClosed.size,0);
+    `, route);
+  }
   console.log('conversation identity frontend: all assertions passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

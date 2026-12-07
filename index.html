@@ -269,7 +269,7 @@
     border-radius: 6px;
     color: var(--text-1);
     font: inherit; font-size: 13px;
-    height: 36px; padding: 6px 28px 6px 12px;
+    height: 36px; padding: 8px 28px 6px 12px; resize: none; line-height: 18px;
     outline: none;
     transition: border-color 0.2s;
   }
@@ -1977,6 +1977,32 @@
   .card-lineage { font-family: var(--font-mono); font-size: 11px; color: var(--text-3); margin: 4px 0 0; }
   .card-lineage a { color: var(--text-2); text-decoration: underline; }
   .card-lineage a:hover { color: var(--accent); }
+  .branch-dialog {
+    width: min(640px, 92vw); max-height: 80vh; border: 1px solid var(--border);
+    border-radius: 10px; padding: 18px; color: var(--text-1); background: var(--bg-card);
+  }
+  .branch-dialog::backdrop { background: rgba(0,0,0,.25); }
+  .branch-dialog header { display: flex; justify-content: space-between; align-items: center; }
+  .branch-dialog h2 { margin: 0; font-size: 17px; }
+  .branch-tree, .branch-tree ul { list-style: none; margin: 0; padding: 0; }
+  .branch-tree ul { padding-left: 1.25rem; }
+  .branch-tree li { position: relative; padding-top: 6px; }
+  .branch-tree ul > li::before, .branch-tree ul > li::after {
+    content: ''; position: absolute; pointer-events: none; left: -.75rem;
+  }
+  .branch-tree ul > li::before { top: 0; bottom: 0; border-left: 1px solid var(--border); }
+  .branch-tree ul > li:last-child::before { bottom: auto; height: 22px; }
+  .branch-tree ul > li::after { top: 22px; width: .75rem; border-top: 1px solid var(--border); }
+  .branch-tree ul > li:only-child { padding-top: 5px; }
+  @media (max-width: 480px) { .branch-dialog { padding: 10px; } .branch-tree ul { padding-left: .85rem; } }
+  .branch-row {
+    display: grid; gap: 4px; min-width: min(180px, 60vw);
+    padding: 8px; border: 1px solid var(--border-light); border-radius: 5px;
+    overflow-wrap: anywhere; font-size: 12px;
+  }
+  .branch-row[aria-current="true"] { border-color: var(--accent); background: var(--bg-hover); }
+  .branch-row button { justify-self: start; text-align: left; }
+  .branch-row small { color: var(--text-2); }
   /* Notes written on a superseded record: shown under the conversation's own note, never
      merged into it, so nothing the user typed is concatenated away or hidden. */
   .card-older-notes {
@@ -2390,7 +2416,7 @@
 <header class="page-head">
   <div class="head-search-row">
     <div class="search-wrap" id="search-wrap">
-      <input class="search" id="search" aria-label="Search sessions" placeholder="Search sessions" title="Search titles, messages, or session IDs. Multiple words must all match.">
+      <textarea class="search" id="search" rows="1" aria-label="Search sessions" placeholder="Search sessions" title="Search titles, messages, or session IDs. Multiple words must all match."></textarea>
       <span class="search-spinner" aria-hidden="true"></span>
       <button class="search-clear" id="search-clear" type="button" title="Clear search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
     </div>
@@ -3548,6 +3574,7 @@ function renderCard(m) {
       </div>
       ${recordsBlock}
       ${lineageBlock}
+      ${m.branch_parent_id || m.branch_children ? '<button class="btn" data-act="branches">Branch tree</button>' : ''}
       ${msgsBlock}
       ${matchBlock}
       ${noteBlock}
@@ -3668,6 +3695,7 @@ function bindCardEvents(cards = document.querySelectorAll('.card')) {
       if (e.target.closest('[data-act]')) return;
       openConversation(id);
     });
+    card.querySelector('[data-act="branches"]')?.addEventListener('click', () => openBranchTree(id));
     // Collapse toggle: only toggles this card's collapsed state. Directly toggles the class (without render()) to avoid list reflow / scroll jump.
     card.querySelector('[data-act="collapse"]')?.addEventListener('click', (e) => {
       e.stopPropagation();
@@ -3752,6 +3780,108 @@ function bindCardEvents(cards = document.querySelectorAll('.card')) {
   });
 }
 
+// Branches use conversation ids. Record ids remain the destinations for source evidence.
+function branchRows(id) {
+  const current = conversationId(currentItemFor(id));
+  const entries = new Map(conversationItems().map(m => [conversationId(m), m]));
+  const children = new Map();
+  for (const [key, m] of entries) {
+    if (!m.branch_parent_id) continue;
+    if (!children.has(m.branch_parent_id)) children.set(m.branch_parent_id, []);
+    children.get(m.branch_parent_id).push(key);
+  }
+  let root = current;
+  const ancestors = new Set();
+  while (entries.get(root)?.branch_parent_id && !ancestors.has(root)) {
+    ancestors.add(root);
+    root = entries.get(root).branch_parent_id;
+  }
+  const rows = [], seen = new Set(), pending = [[root, 0]];
+  while (pending.length) {
+    const [key, depth] = pending.pop();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const next = children.get(key) || [];
+    rows.push({key, item:entries.get(key), depth, current:key === current, count:next.length});
+    for (let i = next.length - 1; i >= 0; i--) pending.push([next[i], depth + 1]);
+  }
+  return rows;
+}
+
+function openBranchTree(id) {
+  const rows = branchRows(id);
+  const panel = document.createElement('dialog');
+  panel.className = 'branch-dialog';
+  panel.setAttribute('aria-label', 'Branch tree');
+  panel.innerHTML = '<header><h2>Branch tree</h2><button class="btn">Close</button></header>';
+  panel.querySelector('button').onclick = () => panel.close();
+  const requests = new Map();
+  function summary(record) {
+    if (!requests.has(record)) requests.set(record,
+      fetch('/api/sessions/' + encodeURIComponent(record) + '/conversation?branch_summary=1')
+        .then(res => { if (!res.ok) throw Error(); return res.json(); }));
+    return requests.get(record);
+  }
+  const jobs = [], levels = [document.createElement('ul')];
+  levels[0].className = 'branch-tree';
+  panel.append(levels[0]);
+  for (const {key, item, depth, current, count} of rows) {
+    const node = document.createElement('li');
+    levels[depth].append(node);
+    const row = document.createElement('section');
+    row.className = 'branch-row';
+    if (current) row.setAttribute('aria-current', 'true');
+    const title = item?.display_title || item?.custom_title || item?.first_user_msg || shortId(key);
+    const origin = item?.branch_record_id || item?.id;
+    const caption = [current && 'Current session', count > 0 && (count + (count === 1 ? ' branch' : ' branches'))]
+      .filter(Boolean).join(' · ');
+    row.innerHTML = `<button class="btn">${escapeHtml(title)}</button>${caption ? '<small>' + escapeHtml(caption) + '</small>' : ''}`;
+    const open = row.querySelector('button');
+    if (item) {
+      open.onclick = () => {
+        panel.close();
+        openConversation(origin, {forkStart:!!item.branch_parent_id});
+      };
+      const latest = document.createElement('div');
+      const first = document.createElement('small');
+      latest.textContent = 'Loading user message…';
+      row.append(latest, first);
+      jobs.push(async () => {
+        try {
+          const members = conversationRecords(item).map(r => r.id);
+          if (!members.length) members.push(item.id);
+          let message = '';
+          for (const record of members.reverse()) {
+            message = (await summary(record)).latest;
+            if (message || !panel.open) break;
+          }
+          latest.textContent = message ? 'Latest user · ' + message : 'No recorded user message';
+          if (item.branch_parent_id && panel.open) {
+            const evidence = await summary(origin);
+            first.textContent = evidence.first ? 'Branch starts · ' + evidence.first : 'First post-fork message unverified';
+          }
+        } catch { latest.textContent = 'Could not read branch messages'; }
+      });
+    } else {
+      open.disabled = true;
+      open.textContent = 'Parent transcript unavailable · ' + shortId(key);
+    }
+    node.append(row);
+    if (count) {
+      const children = document.createElement('ul');
+      levels[depth + 1] = children;
+      node.append(children);
+    }
+  }
+  panel.addEventListener('close', () => panel.remove(), {once:true});
+  document.body.append(panel);
+  panel.showModal();
+  async function loadRows() {
+    while (panel.open && jobs.length) await jobs.shift()();
+  }
+  loadRows(); loadRows();
+}
+
 // ---------- Conversation overlay ----------
 let $conv = null;
 let $convNav = null;       // {prev, next, gotoIndex} navigation controller for the current conversation
@@ -3809,6 +3939,7 @@ function openConversation(sessionId, opts = {}) {
     .then(data => {
       if (generation !== _convLiveGeneration) return;
       renderConv(data, meta);
+      if (opts.forkStart) jumpToFork(data);
       // Both the overlay and standalone reader follow the open session.
       startConvLive(sessionId, data.fingerprint, data);
     })
@@ -3819,6 +3950,24 @@ function openConversation(sessionId, opts = {}) {
         `<div class="empty"><div class="empty-title">Couldn't load conversation</div><div class="empty-hint">${escapeHtml(err.message)}</div><button class="empty-action" id="conv-retry">Retry</button></div>`;
       $conv.querySelector('#conv-retry')?.addEventListener('click', () => openConversation(sessionId, opts));
     });
+}
+
+function jumpToFork(data) {
+  const record = data.branch_record_id;
+  if (record && record !== data.id) {
+    if (_convStandalone) location.assign('/?session=' + encodeURIComponent(record) + '&fork=1');
+    else openConversation(record, {forkStart:true});
+    return;
+  }
+  const i = data.fork_user_index;
+  if (!Number.isInteger(i) || i < 0 || !$convNav || i >= $convNav.total) {
+    $conv.querySelector('.conv-user.active')?.classList.remove('active');
+    toast('First post-fork user message could not be verified');
+    return;
+  }
+  const scope = $conv.querySelector('#conv-find-scope-user');
+  if (scope && !scope.checked) { scope.checked = true; scope.dispatchEvent(new Event('change')); }
+  $convNav.goto(i);
 }
 
 function closeConversation() {
@@ -4443,6 +4592,7 @@ function renderConv(data, meta) {
       <span class="conv-nav-goto-label">go to</span>
       <input class="conv-nav-goto" id="conv-goto" type="number" min="1" max="${userCount}" placeholder="#">
       <button class="conv-nav-btn" id="conv-latest" data-tooltip="Jump to latest message">latest</button>
+      ${data.branch_parent_id || codexFork || forkedFrom ? `<button class="conv-nav-btn" id="conv-fork-start"${(Number.isInteger(data.fork_user_index) || (data.branch_record_id && data.branch_record_id !== data.id)) && !historicalView ? '' : ' disabled title="First post-fork user message could not be verified"'}>Branch start</button>` : ''}
       <span class="conv-hint">k/j prev/next</span>
     </div>
     <div class="conv-head-find">
@@ -4679,6 +4829,7 @@ function renderConv(data, meta) {
 
   // Bind user-msg navigation
   $convNav = bindConvNav(body, head);
+  head.querySelector('#conv-fork-start')?.addEventListener('click', () => jumpToFork(data));
 
   // Bind in-conversation find
   bindConvFind(body, head);
@@ -5495,8 +5646,17 @@ $search.addEventListener('input', () => {
   }, 250);
 });
 
-// Restore the persisted search term: trigger a backend search once at startup
-if (state.q) {
+// Both URL and saved queries use the same paged search after load() fetches cards.
+const searchRoute = new URLSearchParams(location.search);
+if (searchRoute.has('q') && !searchRoute.has('session')) {
+  const rawQuery = searchRoute.get('q');
+  $search.value = rawQuery;
+  if (rawQuery.trim() !== state.q) state.sectionClosed.clear();
+  state.q = rawQuery.trim();
+  syncSearchClear();
+  saveUIState();
+  if (!state.q) $search.focus();
+} else if (state.q) {
   $search.value = state.q;
   syncSearchClear();
   // Defer the search until load completes (triggered inside load())
@@ -5642,6 +5802,7 @@ function sessionsSignature(items) {
     s += m.id + ':' + m.mtime + ':' + activityTime(m) + ':' + (m.starred ? 1 : 0) + ':' + (m.archived ? 1 : 0)
       + ':' + (m.human_confirmed ? 1 : 0) + ':' + (m.title_override || '')
       + ':' + (m.note || '') + ':' + JSON.stringify(m.older_notes || [])
+      + ':' + (m.branch_parent_id || '') + ':' + !!m.branch_children
       + ':' + conversationCurrentId(m) + ':' + JSON.stringify(conversationRecords(m)) + ',';
   }
   return s;
@@ -5877,7 +6038,7 @@ applyColLeftPct();
   const sid = new URLSearchParams(location.search).get('session');
   if (sid) {
     document.body.classList.add('standalone');
-    openConversation(sid, {standalone: true, includeRewound: new URLSearchParams(location.search).get('include_rewound') === '1'});  // starts the single-session live loop once loaded
+    openConversation(sid, {standalone: true, forkStart: new URLSearchParams(location.search).get('fork') === '1', includeRewound: new URLSearchParams(location.search).get('include_rewound') === '1'});  // starts the single-session live loop once loaded
   } else {
     load();
     scheduleLive();  // start the dashboard live heartbeat (standalone has its own loop, see startConvLive)

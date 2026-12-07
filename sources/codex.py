@@ -204,6 +204,32 @@ def _extract_text_from_message_content(content) -> str:
     return "\n".join(parts).strip()
 
 
+def _reader_user_text(payload):
+    """Codex puts harness input and the side-conversation boundary in the user role.
+    New rollouts mark each content item's author. Older ones use the reader's
+    existing injection filter.
+    """
+    content = payload.get('content')
+    meta = payload.get('internal_chat_message_metadata_passthrough')
+    kinds = meta.get('content_item_kinds') if isinstance(meta, dict) else None
+    if not isinstance(kinds, list) or not kinds:
+        if isinstance(content, list):
+            content = [{'type': 'input_text', 'text': '[image]'} if isinstance(b, dict)
+                       and b.get('type') == 'input_image' else b for b in content]
+        return _extract_text_from_message_content(content)
+    if not isinstance(content, list) or len(kinds) != len(content):
+        return ''
+    parts = []
+    for kind, block in zip(kinds, content):
+        if not isinstance(block, dict) or not isinstance(kind, str) or not kind.startswith('user.'):
+            continue
+        if kind == 'user.image':
+            parts.append('[image]')
+        elif isinstance(block.get('text'), str):
+            parts.append(block['text'])
+    return '\n'.join(parts).strip()
+
+
 def _scan_lines_for_metadata(lines, is_tail: bool):
     """Extract metadata fields from a segment of lines.
 
@@ -276,6 +302,7 @@ def extract_metadata(jsonl_path: Path) -> Optional[dict]:
     A thread_name change or model switch made in the middle may be missed; spec section 13
     accepts this trade-off.
     """
+    from sources import codex_history
     meta_raw = _read_session_meta(jsonl_path)
     if meta_raw is None:
         return None
@@ -363,6 +390,7 @@ def extract_metadata(jsonl_path: Path) -> Optional[dict]:
         **activity_fields((ts for ts, _, text in raw if text), mtime),
         "size": size,
         "source": "codex",
+        "codex_fork": codex_history.fork_lineage(meta_raw),
         # Archived status is derived from file location: under archived_sessions/ means
         # archived in Codex. server.enriched_sessions / compute_scope use this to place it
         # in Archived by default. _under_root honors directory boundaries to avoid sibling
@@ -432,6 +460,38 @@ def extract_conversation(jsonl_path: Path) -> Optional[dict]:
     from sources import codex_history
     history = codex_history.load(jsonl_path)
     records = history['records']
+    # A later page can omit the original fork declaration.
+    own = [s for s in history['segments'] if s['session_id'] == meta_raw.get('id')]
+    first_meta = own[0]['records'][0]['record'].get('payload') if own else {}
+    fork = codex_history.fork_lineage(first_meta) or history.get('forked_from')
+    boundary = (first_meta or {}).get('history_base') or {}
+    verified_fork = (fork and history['complete'] and isinstance(boundary, dict)
+                     and any(s['relation'] == 'inherited' for s in history['segments'])
+                     and boundary.get('thread_id') == fork['session_id']
+                     and boundary.get('end_ordinal_exclusive') == fork['ordinal_exclusive'])
+
+    # A physical page alias may prevent recovery of a parent prefix. The child
+    # can still prove its own start: its opening ordinal and native boundary
+    # must agree, and the harness must have written a side-conversation marker.
+    if (not verified_fork and fork and own and isinstance(boundary, dict)
+            and type(fork['ordinal_exclusive']) is int
+            and boundary.get('end_ordinal_exclusive') == fork['ordinal_exclusive']
+            and own[0]['records'][0]['record'].get('ordinal') == fork['ordinal_exclusive']
+            and all(e['reason'] in ('unverified_parent_history', 'missing_history_segment')
+                    for e in history['issues'])):
+        for entry in own[0]['records']:
+            row = entry['record']
+            p = row.get('payload') or {}
+            if row.get('type') != 'response_item' or p.get('role') != 'user':
+                continue
+            meta = p.get('internal_chat_message_metadata_passthrough') or {}
+            if (isinstance(meta, dict) and meta.get('content_item_kinds') == ['unknown']
+                    and str(meta.get('turn_id') or '').startswith('auto-compact-')
+                    and _extract_text_from_message_content(p.get('content')).startswith('Side conversation boundary.\n')):
+                verified_fork = True
+                break
+            if _reader_user_text(p):
+                break
 
     # First pass: collect function_call_output / custom_tool_call_output for pairing
     fc_outputs = {}  # call_id -> output text
@@ -495,7 +555,8 @@ def extract_conversation(jsonl_path: Path) -> Optional[dict]:
                 role = p.get("role")
                 if role == "developer":
                     continue  # system injection
-                text = _extract_text_from_message_content(p.get("content"))
+                text = (_reader_user_text(p) if role == "user"
+                        else _extract_text_from_message_content(p.get("content")))
                 if not text:
                     continue
                 if role == "user":
@@ -567,6 +628,11 @@ def extract_conversation(jsonl_path: Path) -> Optional[dict]:
     except Exception:
         pass
 
+    fork_user_index = None
+    if verified_fork:
+        own_paths = {s['path'] for s in own}
+        users = (turn for turn in turns if turn['type'] == 'user')
+        fork_user_index = next((i for i, turn in enumerate(users) if turn['source_path'] in own_paths), None)
     cwd = meta_raw.get("cwd") or ""
     if not custom_title:
         sid = meta_raw.get("id")
@@ -583,7 +649,8 @@ def extract_conversation(jsonl_path: Path) -> Optional[dict]:
         # A user fork is its own conversation; its pre-fork turns belong to the parent
         # session and are labelled "inherited" in source_files. Report the lineage as data
         # so a reader can open the parent instead of reading the prefix as this session's.
-        "forked_from": history.get("forked_from"),
+        "forked_from": fork,
+        "fork_user_index": fork_user_index,
         # A sub-agent is a thread Codex started for another thread, not a branch of it. Its
         # own file is its whole record, so report who spawned it as lineage rather than
         # leaving a reader to guess at missing context.

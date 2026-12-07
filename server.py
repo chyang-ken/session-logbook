@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import urllib.parse
+from collections import OrderedDict
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -73,7 +74,8 @@ BACKUP_RETENTION_DAYS = 30  # backup retention in days; older backups are auto-c
 # with one human turn and a mid-turn check-in are no longer suspected one-shot runs.
 # 18: Antigravity recovers truncated text and recognizes explicit user turns.
 # 19: Antigravity returns to the original single-turn filtering metadata.
-CACHE_SCHEMA_VERSION = 19
+# 20: record native user-fork evidence on cards, including Pi parent paths.
+CACHE_SCHEMA_VERSION = 20
 # SCAN_CACHE_FILE is the legacy import path and also determines the SQLite cache path.
 SCAN_CACHE_FILE = Path.home() / ".session-logbook" / "scan-cache.json"
 # Legacy timestamped backups are pruned for backward compatibility. New backups are not
@@ -1332,6 +1334,8 @@ def file_fingerprint(path) -> str:
 
 
 CONV_HARNESS_NOTE_MAX = 300
+_BRANCH_SUMMARIES = OrderedDict()
+_BRANCH_SUMMARY_LOCK = threading.Lock()
 
 
 def extract_conversation(jsonl_path, include_rewound=False):
@@ -1346,7 +1350,27 @@ def extract_conversation(jsonl_path, include_rewound=False):
             errors.slot['retries'] = errors.count
             errors.clear()
 
+    # A copied prefix retains its source record's sessionId. Require the
+    # transition and a stamp on every human row before the first child turn.
+    saw_inherited = child_started = False
+    first_child_user = None
+    user_count = 0
+    boundary_valid = not include_rewound
     for entry in model['records']:
+        owner = entry['session_id']
+        if owner == jsonl_path.stem:
+            child_started = True
+        elif owner:
+            saw_inherited = True
+            if child_started:
+                boundary_valid = False
+        if (entry.get('body') or {}).get('kind') == 'user':
+            if first_child_user is None:
+                if not owner:
+                    boundary_valid = False
+                elif owner == jsonl_path.stem and saw_inherited:
+                    first_child_user = user_count
+            user_count += 1
         kind, ts = entry['kind'], entry['timestamp']
         if kind == 'api_error':
             if errors.matches(entry['text']) and turns and turns[-1] is errors.slot:
@@ -1429,6 +1453,7 @@ def extract_conversation(jsonl_path, include_rewound=False):
         'project_path': model['project_path'],
         'total_lines': claude_history.summary(jsonl_path)['physical_lines'],
         'turns': [turn for turn in turns if id(turn) not in suppressed],
+        'fork_user_index': first_child_user if boundary_valid else None,
         'custom_title': titles[-1] if titles else None,
         'source': 'claude',
         'include_rewound': include_rewound,
@@ -2090,6 +2115,13 @@ def _dedup_by_id(metas):
         if (prev is None or newer_codex or
                 (m.get("source") != "codex" and m.get("size", 0) > prev.get("size", 0))):
             by_id[sid] = m
+    # A later page of the same Codex session can omit its original declaration.
+    # Carry it onto the selected card only when the pages agree.
+    fork_sources = {}
+    for m in metas:
+        fork = m.get('codex_fork')
+        if m.get('source') == 'codex' and fork:
+            fork_sources.setdefault(m['id'], set()).add((fork['session_id'], fork['ordinal_exclusive']))
     # Preserve original order (descending mtime)
     seen_ids = set()
     result = []
@@ -2099,6 +2131,11 @@ def _dedup_by_id(metas):
             continue
         winner = by_id.get(sid)
         if winner is m:
+            origins = fork_sources.get(sid)
+            if origins and m.get('source') == 'codex':
+                parent, ordinal = next(iter(origins))
+                m = dict(m, codex_fork={'session_id': parent, 'ordinal_exclusive': ordinal}
+                         if len(origins) == 1 else None)
             result.append(m)
             seen_ids.add(sid)
     return result
@@ -2198,7 +2235,8 @@ def annotate_conversations(items, descriptor_root=None):
 
 CONVERSATION_FIELDS = ("conversation_id", "conversation_current_id", "conversation_records",
                        "forked_from_record_id", "forked_from_conversation_id",
-                       "spawned_from_conversation_id")
+                       "spawned_from_conversation_id", "branch_parent_id", "branch_record_id",
+                       "branch_children")
 
 
 def _conversation_views():
@@ -3961,6 +3999,15 @@ class Handler(BaseHTTPRequestHandler):
                     [conversation, note_state.get('older_notes'), note_state.get('note'),
                      conversation_state.get('title_override')],
                     sort_keys=True, default=str).encode()).hexdigest()
+                is_summary = (qs.get('branch_summary') or [''])[0] == '1'
+                summary_key = (str(jsonl), fingerprint)
+                if is_summary:
+                    with _BRANCH_SUMMARY_LOCK:
+                        cached = _BRANCH_SUMMARIES.get(summary_key)
+                        if cached is not None:
+                            _BRANCH_SUMMARIES.move_to_end(summary_key)
+                    if cached is not None:
+                        return self._send_json(200, cached)
                 seen = (qs.get('fingerprint') or [''])[0]
                 if seen and seen == fingerprint:
                     return self._send_json(200, {'id': sid, 'unchanged': True, 'fingerprint': fingerprint})
@@ -3974,7 +4021,7 @@ class Handler(BaseHTTPRequestHandler):
                 elif kimi_source.is_kimi_path(jsonl):
                     conv = kimi_source.extract_conversation(jsonl)
                 elif pi_source.is_pi_path(jsonl):
-                    conv = pi_source.extract_conversation(jsonl)
+                    conv = pi_source.extract_conversation(jsonl, parent_id=conversation.get('branch_parent_id'))
                 else:
                     conv = _read_while_written(
                         lambda: extract_conversation(jsonl, include_rewound=include_rewound))
@@ -3992,6 +4039,17 @@ class Handler(BaseHTTPRequestHandler):
                 conv['note'] = note_state['note']
                 conv['older_notes'] = note_state['older_notes']
                 conv['fingerprint'] = fingerprint
+                if is_summary:
+                    users = [t for t in conv['turns'] if t['type'] == 'user']
+                    index = conv.get('fork_user_index')
+                    first = users[index] if type(index) is int and 0 <= index < len(users) else {}
+                    summary = {'id': conv['id'], 'latest': users[-1]['text'][:500] if users else '',
+                               'first': first.get('text', '')[:180]}
+                    with _BRANCH_SUMMARY_LOCK:
+                        _BRANCH_SUMMARIES[summary_key] = summary
+                        if len(_BRANCH_SUMMARIES) > 256:
+                            _BRANCH_SUMMARIES.popitem(last=False)
+                    return self._send_json(200, summary)
                 return self._send_json(200, conv)
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
