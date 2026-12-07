@@ -170,6 +170,7 @@ _state_loaded = False
 _CWD_TRUTH_MAP = {}    # encoded_dir_name -> real_cwd
 _CWD_INDEX_SEEN = set()  # jsonl_path_str values already peeked; reused by incremental scanning
 _CWD_SEQ = {}  # jsonl_path_str -> list[str] order-preserving deduped cwd sequence for pick_project_path
+_CLAUDE_CURSORS = {}  # Process-local complete-line facts for growing Claude transcripts.
 _CLAUDE_STAMPS = {}  # Full file identity; deliberately separate from the metadata shown to clients.
 # Codex stores most session titles outside each transcript. Persist the index version with
 # the scan cache so a rename can invalidate cached metadata even when the transcript mtime
@@ -441,6 +442,7 @@ def _load_scan_cache_locked():
     _CWD_TRUTH_MAP = dict(payload["cwd_truth_map"])
     _CWD_INDEX_SEEN = set(payload["cwd_index_seen"])
     _CWD_SEQ = {k: list(v) for k, v in payload["cwd_seq"].items()}
+    _CLAUDE_CURSORS.clear()
     _CLAUDE_STAMPS = dict(payload.get("claude_stamps", {}))
     _codex_session_index_mtime_ns = payload["codex_session_index_mtime_ns"]
     _DECODE_DIR_CACHE.clear()
@@ -532,14 +534,17 @@ def _extract_first_user_msg(f):
             d = normalize_record(json.loads(line))
         except Exception:
             continue
-        text = human_turn_text(d)
-        if text:
-            return {
-                "role": "user",
-                "text": _truncate(text, SNIPPET_MAX),
-                "ts": d.get("timestamp"),
-                "is_first": True,
-            }
+        preview = _first_user_preview(d)
+        if preview:
+            return preview
+    return None
+
+
+def _first_user_preview(record):
+    text = human_turn_text(record)
+    if text:
+        return {"role": "user", "text": _truncate(text, SNIPPET_MAX),
+                "ts": record.get("timestamp"), "is_first": True}
     return None
 
 
@@ -583,6 +588,7 @@ def _rebuild_cwd_truth_map_from_seq():
 
 
 def _remove_cwd_index_for_path(key: str):
+    _CLAUDE_CURSORS.pop(key, None)
     removed = False
     if key in _CLAUDE_STAMPS:
         del _CLAUDE_STAMPS[key]
@@ -635,12 +641,13 @@ def _build_cwd_map(force: bool = False):
                     _mark_scan_cache_dirty()
                 continue
             try:
-                facts = _scan_claude_facts(jsonl_path, include_cwds=True)
+                previous = _CLAUDE_CURSORS.pop(key, None)
+                facts, cursor = _scan_changed_claude(jsonl_path, signature, previous)
                 if signature != _claude_stamp(jsonl_path.stat()):
                     continue
             except OSError:
                 continue  # The previous cache entry stays in place and is retried.
-            changed[key] = (signature, facts)
+            changed[key] = (signature, facts, cursor)
             if key not in _CWD_INDEX_SEEN:
                 _mark_scan_cache_dirty()
             _CWD_INDEX_SEEN.add(key)
@@ -807,7 +814,23 @@ class _ClaudeScanFacts:
     cwds: list
     title: Optional[str]
     external_parents: list
-    single_turn: bool
+    turns: int  # Only zero, one and two-or-more matter for the single-turn hint.
+    checked_in: bool
+    head_lines: int
+    head_session_id: Optional[str]
+    first_user_msg: Optional[dict]
+
+    @property
+    def single_turn(self):
+        return self.turns == 1 and not self.checked_in
+
+
+@dataclass(frozen=True)
+class _ClaudeCursor:
+    stamp: list
+    offset: int
+    samples: bytes
+    facts: _ClaudeScanFacts
 
 
 _UUID_FIELD = re.compile(rb'"uuid"\s*:\s*"([^"\r\n]*)"')
@@ -815,47 +838,103 @@ _CLAUDE_TITLE = b'"type":"custom-title"'
 _CLAUDE_BOUNDARY = b'"compact_boundary"'
 
 
+def _prefix_samples(stream, end):
+    """Witnesses for ordinary appends; an overwrite between samples plus growth can escape."""
+    width = min(4096, end)
+    digest = hashlib.blake2b(digest_size=16)
+    for start in sorted({0, (end - width) // 2, end - width}):
+        stream.seek(start)
+        digest.update(stream.read(width))
+    return digest.digest()
+
+
+def _scan_changed_claude(path, stamp, previous):
+    with open(path, "rb") as stream:
+        result = None
+        if (previous and previous.stamp[:2] == stamp[:2] and stamp[2] > previous.stamp[2]
+                and stamp[3] >= previous.stamp[3] and stamp[4] >= previous.stamp[4]
+                and _prefix_samples(stream, previous.offset) == previous.samples):
+            stream.seek(previous.offset)
+            result = _read_claude_facts(stream, True, previous.facts)
+        if result is None:
+            stream.seek(0)
+            result = _read_claude_facts(stream, True)
+        facts, offset, complete = result
+        # Small transcripts already fit in the preview read. Warm an append cursor only
+        # for larger ones; missing process-local cursors rebuild on the next change.
+        cursor = None
+        if offset and stamp[2] > TAIL_BUFFER:
+            cursor = _ClaudeCursor(stamp, offset, _prefix_samples(stream, offset), complete)
+        return facts, cursor
+
+
 def _scan_claude_facts(jsonl_path: Path, *, include_cwds=False):
-    """Gather every whole-file fact in one forward pass over changed Claude sessions."""
-    title, external = None, []
-    cwds, earlier_uuids = {}, set()
-    turns, checked_in = 0, False
     with open(jsonl_path, "rb") as stream:
-        for line in stream:
-            has_title = _CLAUDE_TITLE in line
-            has_boundary = _CLAUDE_BOUNDARY in line
-            if include_cwds or has_title or has_boundary:
+        return _read_claude_facts(stream, include_cwds)[0]
+
+
+def _read_claude_facts(stream, include_cwds, previous=None):
+    """Return facts at EOF and at the last newline. None requests a full UUID history."""
+    base = previous or _ClaudeScanFacts([], None, [], 0, False, 0, None, None)
+    cwds, external = dict.fromkeys(base.cwds), list(base.external_parents)
+    title, turns, checked_in = base.title, base.turns, base.checked_in
+    head_lines, head_id, first_user = base.head_lines, base.head_session_id, base.first_user_msg
+    earlier_uuids = set()
+    offset, complete = stream.tell(), None
+
+    def snapshot():
+        return _ClaudeScanFacts(list(cwds), title, list(external), turns, checked_in,
+                                head_lines, head_id, first_user)
+
+    for line in stream:
+        if not line.endswith(b"\n"):
+            complete = snapshot()  # Even a valid record without a newline may still change.
+        else:
+            offset += len(line)
+        has_title = _CLAUDE_TITLE in line
+        has_boundary = _CLAUDE_BOUNDARY in line
+        if has_boundary and previous is not None:
+            # A newly written compaction may point at any old UUID. Rebuild the same
+            # exact ownership set as a cold scan instead of retaining one UUID per row.
+            return None
+        if include_cwds or has_title or has_boundary:
+            strict_json = True
+            try:
+                record = json.loads(line)
+            except UnicodeDecodeError:
+                strict_json = has_title = has_boundary = False
                 try:
-                    record = json.loads(line)
-                except UnicodeDecodeError:  # cwd and turn counting use replacement decoding.
-                    try:
-                        record = json.loads(line.decode("utf-8", errors="replace")) if include_cwds else None
-                    except ValueError:
-                        record = None
-                    has_title = has_boundary = False
+                    record = json.loads(line.decode("utf-8", errors="replace")) if include_cwds else None
                 except ValueError:
                     record = None
-                if isinstance(record, dict):
-                    if include_cwds:
-                        cwd = record.get("cwd")
-                        if isinstance(cwd, str) and cwd:
-                            cwds[cwd] = None
-                        if turns < 2 and not checked_in:
-                            if _selection_user_turn(record):
-                                turns += 1
-                            elif is_project_checkin(record):
-                                checked_in = True
-                    if has_title and record.get("type") == "custom-title":
-                        title = _clean_custom_title(record.get("customTitle")) or title
-                    elif has_boundary and not has_title and record.get("subtype") == "compact_boundary":
-                        parent = record.get("logicalParentUuid")
-                        if (isinstance(parent, str) and parent and parent not in external
-                                and parent.encode("utf-8", "ignore") not in earlier_uuids):
-                            external.append(parent)
-            # A uuid at or after this boundary did not exist when it was written.
-            if b'"uuid"' in line:
-                earlier_uuids.update(_UUID_FIELD.findall(line))
-    return _ClaudeScanFacts(list(cwds), title, external, turns == 1 and not checked_in)
+            except ValueError:
+                record = None
+            if isinstance(record, dict):
+                if include_cwds:
+                    cwd = record.get("cwd")
+                    if isinstance(cwd, str) and cwd:
+                        cwds[cwd] = None
+                    if turns < 2 and not checked_in:
+                        if _selection_user_turn(record):
+                            turns += 1
+                        elif is_project_checkin(record):
+                            checked_in = True
+                    if head_lines == 0 and strict_json and isinstance(record.get("sessionId"), str):
+                        head_id = record["sessionId"] or None
+                    if head_lines < 500 and first_user is None and strict_json:
+                        first_user = _first_user_preview(normalize_record(record))
+                if has_title and record.get("type") == "custom-title":
+                    title = _clean_custom_title(record.get("customTitle")) or title
+                elif has_boundary and not has_title and record.get("subtype") == "compact_boundary":
+                    parent = record.get("logicalParentUuid")
+                    if (isinstance(parent, str) and parent and parent not in external
+                            and parent.encode("utf-8", "ignore") not in earlier_uuids):
+                        external.append(parent)
+            head_lines = min(500, head_lines + 1)
+        if previous is None and b'"uuid"' in line:
+            earlier_uuids.update(_UUID_FIELD.findall(line))
+    facts = snapshot()
+    return facts, offset, complete or facts
 
 
 def _scan_title_and_compactions(jsonl_path: Path):
@@ -909,18 +988,22 @@ def extract_metadata(jsonl_path: Path, *, scan_facts=None):
     head_session_id = None
     try:
         with open(jsonl_path, "rb") as f:
-            # 0) The very first record's sessionId. A rewind or resume re-stamps every copied
-            # record with the new id, so head == filename; a fork does not, so a head that
-            # disagrees with the filename is the one fork signature visible in the file alone.
-            try:
-                head = json.loads(f.readline() or b"{}")
-                if isinstance(head, dict) and isinstance(head.get("sessionId"), str):
-                    head_session_id = head["sessionId"] or None
-            except Exception:
-                head_session_id = None
-            f.seek(0)
-            # 1) Read the file head first to capture the first user message as the opener
-            first_user_msg = _extract_first_user_msg(f)
+            if scan_facts is not None:
+                head_session_id = scan_facts.head_session_id
+                first_user_msg = scan_facts.first_user_msg
+            else:
+                # 0) The very first record's sessionId. A rewind or resume re-stamps every copied
+                # record with the new id, so head == filename; a fork does not, so a head that
+                # disagrees with the filename is the one fork signature visible in the file alone.
+                try:
+                    head = json.loads(f.readline() or b"{}")
+                    if isinstance(head, dict) and isinstance(head.get("sessionId"), str):
+                        head_session_id = head["sessionId"] or None
+                except Exception:
+                    head_session_id = None
+                f.seek(0)
+                # 1) Read the file head first to capture the first user message as the opener
+                first_user_msg = _extract_first_user_msg(f)
 
             # 2) Then read the tail
             if size > TAIL_BUFFER:
@@ -1795,13 +1878,14 @@ def _scan_sessions_locked(force):
         _CWD_INDEX_SEEN.clear()
         _CWD_SEQ.clear()
         _CLAUDE_STAMPS.clear()
+        _CLAUDE_CURSORS.clear()
         _DECODE_DIR_CACHE.clear()
 
     # --- Claude paths ---
     # Build the cwd reverse table before extracting previews: a cwd-less orphan can
     # need another session's recorded cwd to resolve its project directory.
     changed, claude_seen = _build_cwd_map(force)
-    for key, (signature, facts) in changed.items():
+    for key, (signature, facts, cursor) in changed.items():
         jsonl_path = Path(key)
         try:
             if signature != _claude_stamp(jsonl_path.stat()):
@@ -1814,9 +1898,14 @@ def _scan_sessions_locked(force):
         if meta and _cache.get(key) != meta:
             _cache[key] = meta
             _mark_scan_cache_dirty()
-        if meta and not meta.get("parse_error") and _CLAUDE_STAMPS.get(key) != signature:
-            _CLAUDE_STAMPS[key] = signature
-            _mark_scan_cache_dirty()
+        if meta and not meta.get("parse_error"):
+            if cursor:
+                _CLAUDE_CURSORS[key] = cursor
+            else:
+                _CLAUDE_CURSORS.pop(key, None)
+            if _CLAUDE_STAMPS.get(key) != signature:
+                _CLAUDE_STAMPS[key] = signature
+                _mark_scan_cache_dirty()
 
     # --- Codex paths ---
     current_codex_index_mtime_ns = codex_source.session_index_mtime_ns()
