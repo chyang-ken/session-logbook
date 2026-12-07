@@ -4122,6 +4122,18 @@ async function openBranchTree(id) {
   const status = $('.branch-status'), canvas = $('.branch-canvas'), map = $('.branch-map');
   const detail = $('.branch-detail'), search = $('.branch-search'), home = $('.branch-home');
   const controller = new AbortController();
+  panel.addEventListener('keydown', event => {
+    // Native Escape dismisses this dialog. Keep reader j/k and Escape underneath it idle.
+    event.stopPropagation();
+    if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.code === 'KeyF') {
+      event.preventDefault();
+      if (!$('.branch-layout').hidden) {
+        if (search.hidden) $('[data-mode="tree"]').click();
+        search.focus();
+        search.select();
+      }
+    }
+  });
   panel.addEventListener('close', () => { controller.abort(); panel.remove(); }, {once:true});
   $('.branch-close').onclick = () => panel.close();
   document.body.append(panel);
@@ -5870,6 +5882,7 @@ document.addEventListener('keydown', (e) => {
 document.addEventListener('keydown', (e) => {
   const cmd = e.metaKey || e.ctrlKey;
   if (!cmd || e.shiftKey || e.altKey || e.code !== 'KeyF') return;
+  if (e.target?.closest?.('.branch-dialog')) return;  // its own find shortcut has priority
   let target = null;
   if ($files && $files.classList.contains('open')) {
     target = document.getElementById('files-search');

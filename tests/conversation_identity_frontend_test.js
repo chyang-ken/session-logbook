@@ -295,6 +295,21 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
     assert.ok(renderCard({id:'parent', branch_children:true}).includes('data-act="branches"'));
     assert.ok(!renderCard({id:'unrelated'}).includes('data-act="branches"'));
   `);
+  const keyboard = vm.createContext({assert});
+  vm.runInContext(`
+    let handler, stopped = 0, prevented = 0, switched = 0, focused = 0, selected = 0;
+    const panel = {addEventListener: (_, fn) => { handler = fn; }};
+    const search = {hidden:true, focus:()=>focused++, select:()=>selected++};
+    const $ = key => key === '.branch-layout' ? {hidden:false} : {click:()=>switched++};
+  `, keyboard);
+  vm.runInContext(section("  panel.addEventListener('keydown', event =>", "  panel.addEventListener('close'"), keyboard);
+  vm.runInContext(`
+    const event = {stopPropagation:()=>stopped++, preventDefault:()=>prevented++};
+    handler({...event, key:'Escape'});
+    assert.equal(stopped,1); assert.equal(prevented,0);
+    handler({...event, ctrlKey:true, code:'KeyF'});
+    assert.deepEqual([switched,focused,selected,prevented], [1,1,1,1]);
+  `, keyboard);
   const jump = vm.createContext({assert});
   vm.runInContext(section('function jumpToFork(', 'function closeConversation('), jump);
   vm.runInContext(`
