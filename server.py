@@ -38,7 +38,7 @@ from sources import kimi as kimi_source
 from sources import pi as pi_source
 from sources import handoff, redact
 from sources import scan_cache, search_text
-from sources import session_identity
+from sources import session_identity, session_feed
 
 # ---------- Config ----------
 HOST = "127.0.0.1"
@@ -183,6 +183,7 @@ _scan_cache_dirty = False
 _saved_scan_cache = (None, None)
 _reload_scan_cache = False
 _last_scan_result = None  # Reuse one result for overlapping refresh requests.
+_published_scan = None  # Atomic (generation, items, completion time) for the list feed.
 # Bumped on every scan-cache mutation so derived views (conversation identity) know when
 # the underlying record set changed without diffing thousands of entries.
 _cache_generation = 0
@@ -1867,7 +1868,7 @@ def compute_scope(session_meta, state_entry, now=None):
 # ---------- Scanning ----------
 def scan_sessions(force=False, *, coalesce=False):
     """Scan all Claude + Codex sessions, update cache incrementally, and return items by descending mtime."""
-    global _search_snapshot, _last_scan_at, _last_scan_result
+    global _search_snapshot, _last_scan_at, _last_scan_result, _published_scan
     previous = _last_scan_result
     with _SCAN_LOCK:
         if coalesce and not force and previous is not _last_scan_result:
@@ -1876,6 +1877,7 @@ def scan_sessions(force=False, *, coalesce=False):
         _search_snapshot = list(_cache.items())
         _last_scan_at = time.time()
         _last_scan_result = items
+        _published_scan = _cache_generation, items, _last_scan_at
         return items
 
 
@@ -2346,13 +2348,14 @@ def enriched_sessions():
     return _session_cards(scan_sessions(coalesce=True))
 
 
-def _session_cards(items, conversation_facts=None):
+def _session_cards(items, conversation_facts=None, state=None):
     """Apply the list's card presentation and state to the supplied record metadata."""
+    state = _state if state is None else state
     now = time.time()
     result = []
     for m in items:
         sid = m["id"]
-        st = _state.get(sid, {})
+        st = state.get(sid, {})
         scope = compute_scope(m, st, now=now)
         item = dict(m)
         item.setdefault("source", "claude")
@@ -2380,7 +2383,7 @@ def _session_cards(items, conversation_facts=None):
         if (item.get("conversation_current_id") or sid) != sid:
             continue  # Superseded record: its card keeps reporting its own state.
         records = [r["id"] for r in item.get("conversation_records") or []] or [sid]
-        merged = session_identity.merge_conversation_state(records, sid, _state)
+        merged = session_identity.merge_conversation_state(records, sid, state)
         item["archived"] = _effective_archived(item, merged["archived_entry"])
         item["archived_at"] = merged["archived_at"]
         item["starred"] = merged["starred"]
@@ -2394,6 +2397,62 @@ def _session_cards(items, conversation_facts=None):
         item["scope"] = compute_scope(
             item, dict(merged["archived_entry"], starred=merged["starred"]), now=now)
     return result
+
+
+_feed_stamp = None
+_feed_state = {}
+_feed_descriptors = ()
+_feed_descriptor_check = 0.0
+
+
+def _feed_scan(refresh_after):
+    """Use a completed scan, or the warm disk cache at startup, while background discovery runs."""
+    global _published_scan
+    published = _published_scan
+    if published is None or (refresh_after is not None and published[2] < refresh_after):
+        with _SCAN_LOCK:
+            published = _published_scan
+            if refresh_after is not None:
+                if published is None or published[2] < refresh_after:
+                    scan_sessions(coalesce=True)
+            elif published is None:
+                if _cache:
+                    items = _dedup_by_id(sorted(_cache.values(), key=activity_time, reverse=True))
+                    _published_scan = _cache_generation, items, 0
+                else:
+                    scan_sessions(coalesce=True)
+            published = _published_scan
+    if (time.time() - published[2] >= READER_RESCAN_S
+            and _BACKGROUND_SCAN.acquire(blocking=False)):
+        threading.Thread(target=_background_scan, daemon=True).start()
+    return published[:2]
+
+
+def _feed_cards(cold, refresh_after):
+    """Publish cards once per source/state change; cursor pages need no source scan."""
+    global _feed_stamp, _feed_state, _feed_descriptors, _feed_descriptor_check
+    now = time.monotonic()
+    generation, items = _feed_scan(refresh_after)
+    if cold or refresh_after is not None or now - _feed_descriptor_check >= CONVERSATION_MEMO_TTL:
+        descriptors = []
+        for path in claude_desktop.DESKTOP_ROOT.glob("*/*/local_*.json"):
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            descriptors.append((str(path), st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+        _feed_descriptors = tuple(sorted(descriptors))
+        _feed_descriptor_check = now
+    stamp = (generation, _feed_descriptors)
+    state = _state.copy()  # State writers replace entries; keep the version this feed publishes.
+    if not cold and stamp == _feed_stamp and state == _feed_state:
+        return None
+    cards = _session_cards(items, state=state)
+    _feed_state, _feed_stamp = state, stamp
+    return cards
+
+
+_session_feed = session_feed.SessionFeed(_feed_cards)
 
 
 def _search_result_cards(hits):
@@ -3966,6 +4025,13 @@ class Handler(BaseHTTPRequestHandler):
             from sources.session_identity import session_choices
             source = (qs.get("source") or [None])[0]
             return self._send_json(200, session_choices(enriched_sessions(), source=source))
+
+        if path == "/api/session-feed":
+            try:
+                result = _session_feed.page(qs)
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            return self._send_json(200, result)
 
         if path == "/api/sessions":
             return self._send_json(200, enriched_sessions())
