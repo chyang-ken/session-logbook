@@ -1341,6 +1341,7 @@ _BRANCH_SUMMARY_LOCK = threading.Lock()
 
 _BRANCH_VOICE_MARKER = re.compile(r"^[ \t]*<!--[ \t]*(?:reply(?:[ \t]+[0-9]+)?|attach)[ \t]*-->[ \t]*$", re.M)
 _BRANCH_VOICE_REF = re.compile(r"<ref>\r?\n.*?\r?\n</ref>", re.S)
+_BRANCH_QUOTED_REPLY = re.compile(r"\A(?:[ \t]*>[^\n]*(?:\n|$))+(?:[ \t]*\r?\n)*")
 _BRANCH_CODE_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
 
 
@@ -1353,20 +1354,32 @@ def _branch_preview(turn, length):
     # Only a known, standalone voice marker identifies the wrapper. Inside it,
     # quoted blocks have tag-delimited newlines; inline XML and code stay intact.
     pieces, prose, fence = [], [], ""
+    reply_header = False
+
+    def flush():
+        value = _BRANCH_VOICE_REF.sub("", "".join(prose))
+        if reply_header:
+            value = _BRANCH_QUOTED_REPLY.sub("", value.lstrip("\r\n"))
+        pieces.append(value)
+        prose.clear()
+
     for line in text.splitlines(keepends=True):
         marker = _BRANCH_CODE_FENCE.match(line)
         if marker and not fence:
-            pieces.append(_BRANCH_VOICE_REF.sub("", "".join(prose)))
-            prose.clear()
+            flush()
+            reply_header = False
             fence = marker[1]
             pieces.append(line)
         elif fence:
             pieces.append(line)
             if marker and line.strip() == marker[1] and marker[1].startswith(fence):
                 fence = ""
-        elif not _BRANCH_VOICE_MARKER.fullmatch(line.rstrip("\r\n")):
+        elif _BRANCH_VOICE_MARKER.fullmatch(line.rstrip("\r\n")):
+            flush()
+            reply_header = "reply" in line
+        else:
             prose.append(line)
-    pieces.append(_BRANCH_VOICE_REF.sub("", "".join(prose)))
+    flush()
     return "".join(pieces).strip()[:length]
 
 
@@ -1379,8 +1392,9 @@ def branch_summary(conv):
     shared = next((users[i] for i in range(index - 1, -1, -1)
                    if not users[i].get('branch_user_notice')), {}) if first else {}
     last = next((t for t in reversed(users) if not t.get('branch_user_notice')), {})
-    return {'id': conv['id'], 'latest': _branch_preview(last, 500),
-            'latest_verified': last.get('branch_user_verified', True),
+    latest = _branch_preview(last, 500)
+    return {'id': conv['id'], 'latest': latest,
+            'latest_verified': last.get('branch_user_verified', True) and bool(latest or not last),
             'first': _branch_preview(first, 180), 'shared': _branch_preview(shared, 180)}
 
 

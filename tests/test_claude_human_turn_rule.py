@@ -119,6 +119,16 @@ class HumanTurnRuleTests(unittest.TestCase):
         self.assertEqual(server._branch_preview({'text': wrapped}, 500), code + '\nMy answer')
         self.assertEqual(server._branch_preview({'text': '<!-- reply -->\n' + ordinary}, 500), ordinary)
 
+    def test_voice_reply_omits_its_quoted_lead_only(self):
+        plain = '> example quote\n> another line\n\nThe answer.'
+        self.assertEqual(server._branch_preview({'text': plain}, 500), plain)
+        wrapped = '<!-- reply 2 -->\n' + plain + '\n<!-- reply -->\n> other quote\n\nSecond answer.'
+        self.assertEqual(server._branch_preview({'text': wrapped}, 500), 'The answer.\nSecond answer.')
+        only_quote = {'type': 'user', 'text': '<!-- reply -->\n> Context only'}
+        summary = server.branch_summary({'id':'sample', 'turns':[only_quote], 'fork_user_index':0})
+        self.assertEqual(summary['first'], '')
+        self.assertFalse(summary['latest_verified'])
+
     def kinds(self, path):
         return [t['type'] for t in self.turns(path)]
 
