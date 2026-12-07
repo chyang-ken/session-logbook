@@ -67,11 +67,11 @@ DATA (read-only)
   ~/.local/share/devin/cli/sessions.db   (Devin Local, SQLite; DEVIN_DATA_DIR / XDG_DATA_HOME override)
     └─► server.py: scan_sessions()       [incremental, by mtime]
         └─► _cache {jsonl_path: meta}
-            └─► enriched_sessions()      [meta + state + scope + conversation identity]
-                └─► GET /api/sessions
-                    └─► frontend: setItems() indexes by record id AND conversation id
-                        └─► one entry per conversation → filter → timeline (default)
-                            or project groups → render
+            └─► session cards (metadata + state + conversation identity)
+                ├─► GET /api/session-feed       [timeline or project pages, then changes]
+                ├─► GET /api/search             [matching cards on request]
+                └─► GET /api/sessions           [complete record list for existing clients]
+                    Browser: setItems() indexes the cards loaded for the current view.
 
 STATE (writable)
   POST /api/sessions/:id/{star,archive,note,title,human}
@@ -158,6 +158,8 @@ resolved once, in `antigravity.py`, so no surface can show a branch the conversa
 
 | Endpoint | In | Out |
 |---|---|---|
+| `GET /api/session-feed` | `view=timeline` or `project`, source/scope/project filters, `recent_days`, `hide_suspected`, `limit`; continue with `cursor` or refresh with `since` + `loaded` | Current conversation cards, filtered counts, opaque `revision` and `next`. Refresh returns changed cards and `removed` IDs for the loaded window. On `reset`, replace the window. The project directory accepts `limit=0` for group summaries. |
+| `GET /api/sessions/:id/branches` | Record or conversation ID | `{current, cards}` for the selected fork family, available even if its other sessions are outside the current list page. |
 | `GET /api/sessions` | — | `[{id, project_path, jsonl_path, mtime, mtime_iso, size, recent_msgs, last_stop_reason, user_turn_count, custom_title, title_override, title_override_source_id, display_title, human_confirmed, scope, archived, archived_at, starred, starred_at, note, older_notes, conversation_id, conversation_current_id, conversation_records, forked_from_record_id?, forked_from_conversation_id?, spawned_from_conversation_id?}]`; the conversation-level state view lands on the current record only (see §2.6) |
 | `GET /api/session-choices?source=claude` | optional source | Recent primary and single-turn candidates (up to 100 each); shared relationship and selection hints, title and recent user preview. Superseded records are not offered. No authorization changes. |
 | `GET /api/search?q=…` | multi-word = AND; session title and ID match too | `[{id, conversation_id, conversation_current_id, snippets:[{text, role, term}]}]`; snippets stay per record so anchors remain traceable. Rows an Antigravity in-file rewind abandoned are not searched, matching what the reader shows. With `&limit=N` (and `&cursor=` from the previous page) it searches newest-first and stops once N sessions matched, answering `{hits:[…same rows…], next}`; `next` is null once every record was searched, and the pages concatenate to the unpaged list. The dashboard uses this form so recent matches draw first |
