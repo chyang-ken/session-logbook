@@ -188,11 +188,19 @@ record has to show the same note the card shows — otherwise it reads as though
 been lost, behind an editor that silently writes somewhere else. `title_override` and
 `human_confirmed` stay per-record on an earlier record, as before.
 
+A conversation with user-fork evidence carries `branch_parent_id` and `branch_record_id`
+(the physical record that owns the fork). A parent card carries `branch_children`. These
+form a tree of conversations, excluding compaction and sub-agent relationships. In the reader,
+`fork_user_index` is the zero-based index among rendered human turns, or null when the
+first post-fork human message cannot be verified. `?branch_summary=1` on the conversation
+endpoint returns the latest user preview, first post-fork preview, and last verified shared user preview.
+
 ## 4. Frontend routes
 
 | URL | Mode | Notes |
 |---|---|---|
 | `/` | dashboard | cross-project timeline by default; optional project view; **one entry per conversation** — superseded records are reachable from the entry's record list, not drawn as peers |
+| `/?q=<text>` | dashboard | Restore the URL query into the usual paged search. Empty text focuses the field. The `open-search` CLI command opens this route with the system clipboard. |
 | `/?session=<record id>` | standalone | that exact record, always. When it is no longer the conversation's current record the page says so and links the current one; it never redirects. Follows a running session in place (`startConvLive` polls `/conversation?fingerprint=…`, redraws only on change, keeps scroll / open state), and when the current record changes while the page is open it announces the move and offers the new record (`noticeConversationMoved`) |
 | `/?session=<conversation id>` | standalone | the conversation's **current** record, so the link stays good across a later rewind. Links the UI generates use this form only when the entry really has several records (`shareId()`); a single-record session keeps its record id exactly as before |
 

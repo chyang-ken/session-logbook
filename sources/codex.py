@@ -204,6 +204,13 @@ def _extract_text_from_message_content(content) -> str:
     return "\n".join(parts).strip()
 
 
+def _side_boundary(payload):
+    meta = payload.get('internal_chat_message_metadata_passthrough') or {}
+    return (isinstance(meta, dict) and meta.get('content_item_kinds') == ['unknown']
+            and str(meta.get('turn_id') or '').startswith('auto-compact-')
+            and _extract_text_from_message_content(payload.get('content')).startswith('Side conversation boundary.\n'))
+
+
 def _reader_user_text(payload):
     """Codex puts harness input and the side-conversation boundary in the user role.
     New rollouts mark each content item's author. Older ones use the reader's
@@ -212,22 +219,31 @@ def _reader_user_text(payload):
     content = payload.get('content')
     meta = payload.get('internal_chat_message_metadata_passthrough')
     kinds = meta.get('content_item_kinds') if isinstance(meta, dict) else None
-    if not isinstance(kinds, list) or not kinds:
-        if isinstance(content, list):
-            content = [{'type': 'input_text', 'text': '[image]'} if isinstance(b, dict)
-                       and b.get('type') == 'input_image' else b for b in content]
-        return _extract_text_from_message_content(content)
-    if not isinstance(content, list) or len(kinds) != len(content):
-        return ''
+    if isinstance(content, list):
+        content = [{'type': 'input_text', 'text': '[image]'} if isinstance(b, dict)
+                   and b.get('type') == 'input_image' else b for b in content]
+    original = _extract_text_from_message_content(content)
+    if kinds is None:
+        return original, 'user'
+    if _side_boundary(payload):
+        return original, 'harness'
+    if not kinds or not isinstance(kinds, list) or not isinstance(content, list) or len(kinds) != len(content):
+        return original, 'unknown'
     parts = []
     for kind, block in zip(kinds, content):
-        if not isinstance(block, dict) or not isinstance(kind, str) or not kind.startswith('user.'):
+        if not isinstance(block, dict) or not isinstance(kind, str):
+            return original, 'unknown'
+        if kind.startswith(('environments.', 'agents_md.', 'skills.', 'additional_content.')):
             continue
+        if not kind.startswith('user.'):
+            return original, 'unknown'
         if kind == 'user.image':
             parts.append('[image]')
         elif isinstance(block.get('text'), str):
             parts.append(block['text'])
-    return '\n'.join(parts).strip()
+    if parts:
+        return '\n'.join(parts).strip(), 'user'
+    return original, 'harness'
 
 
 def _scan_lines_for_metadata(lines, is_tail: bool):
@@ -484,13 +500,11 @@ def extract_conversation(jsonl_path: Path) -> Optional[dict]:
             p = row.get('payload') or {}
             if row.get('type') != 'response_item' or p.get('role') != 'user':
                 continue
-            meta = p.get('internal_chat_message_metadata_passthrough') or {}
-            if (isinstance(meta, dict) and meta.get('content_item_kinds') == ['unknown']
-                    and str(meta.get('turn_id') or '').startswith('auto-compact-')
-                    and _extract_text_from_message_content(p.get('content')).startswith('Side conversation boundary.\n')):
+            if _side_boundary(p):
                 verified_fork = True
                 break
-            if _reader_user_text(p):
+            text, author = _reader_user_text(p)
+            if text and author != 'harness':
                 break
 
     # First pass: collect function_call_output / custom_tool_call_output for pairing
@@ -555,15 +569,18 @@ def extract_conversation(jsonl_path: Path) -> Optional[dict]:
                 role = p.get("role")
                 if role == "developer":
                     continue  # system injection
-                text = (_reader_user_text(p) if role == "user"
-                        else _extract_text_from_message_content(p.get("content")))
+                if role == "user":
+                    text, author = _reader_user_text(p)
+                else:
+                    text = _extract_text_from_message_content(p.get("content"))
                 if not text:
                     continue
                 if role == "user":
                     turns.append({
                         'source_path': entry['path'], 'source_line': entry['line'],
-                        "type": "user",
+                        "type": "system_notification" if author == 'harness' else "user",
                         "text": _truncate(text, CONV_USER_MAX),
+                        **({'branch_user_verified': False} if author == 'unknown' else {}),
                         "ts": ts,
                     })
                 elif role == "assistant":
@@ -632,7 +649,11 @@ def extract_conversation(jsonl_path: Path) -> Optional[dict]:
     if verified_fork:
         own_paths = {s['path'] for s in own}
         users = (turn for turn in turns if turn['type'] == 'user')
-        fork_user_index = next((i for i, turn in enumerate(users) if turn['source_path'] in own_paths), None)
+        for i, turn in enumerate(users):
+            if turn['source_path'] in own_paths:
+                if turn.get('branch_user_verified', True):
+                    fork_user_index = i
+                break
     cwd = meta_raw.get("cwd") or ""
     if not custom_title:
         sid = meta_raw.get("id")

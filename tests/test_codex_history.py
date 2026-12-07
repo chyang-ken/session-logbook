@@ -473,18 +473,35 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(json.loads(text)['forked_from']['session_id'], PARENT)
 
     def test_branch_jump_uses_the_first_owned_human_turn_across_pages(self):
-        parent = self.segment('p', [msg('Shared input')], sid=PARENT)
+        parent = self.segment('p', [msg('Shared input'), msg('A later parent-only question')], sid=PARENT)
         boundary = msg('Synthetic system boundary')
-        boundary['payload']['internal_chat_message_metadata_passthrough'] = {'content_item_kinds': ['unknown']}
+        boundary['payload']['internal_chat_message_metadata_passthrough'] = {'content_item_kinds': ['skills.selected_skill_instructions']}
         child = self.segment('c', [boundary, msg('New question')], base=(parent, 2), fork=True)
         later = self.segment('z', [msg('Latest question')], base=(child, 3), alias=ALIAS)
         data = codex.extract_conversation(later)
         users = [t['text'] for t in data['turns'] if t['type'] == 'user']
         self.assertEqual(users, ['Shared input', 'New question', 'Latest question'])
         self.assertEqual(data['fork_user_index'], 1)
+        self.assertEqual(server.branch_summary(data)['shared'], 'Shared input')
+        self.assertEqual(server.branch_summary(data)['first'], 'New question')
+        self.assertEqual(server.branch_summary(data)['latest'], 'Latest question')
         cards = server._dedup_by_id([codex.extract_metadata(p) for p in (parent, child, later)])
         child_card = next(c for c in cards if c['id'] == SID)
         self.assertEqual(child_card['codex_fork']['session_id'], PARENT)
+
+    def test_unrecognized_user_metadata_preserves_reader_text_and_withholds_targets(self):
+        parent = self.segment('p', [msg('Earlier words')], sid=PARENT)
+        for n, kinds in enumerate((['future.kind'], ['user.text', 'user.image'])):
+            message = msg('New-format words')
+            message['payload']['internal_chat_message_metadata_passthrough'] = {'content_item_kinds': kinds}
+            child = self.segment('c' + str(n), [message], base=(parent, 2), fork=True)
+            data = codex.extract_conversation(child)
+            self.assertEqual(data['turns'][-1]['text'], 'New-format words')
+            self.assertEqual(data['turns'][-1]['type'], 'user')
+            self.assertIsNone(data['fork_user_index'])
+            self.assertFalse(server.branch_summary(data)['latest_verified'])
+            self.assertEqual(server.branch_summary(data)['latest'], '')
+            child.unlink()
 
     def test_image_only_input_is_a_branch_target_and_a_latest_user_message(self):
         parent = self.segment('p', [msg('Inherited words')], sid=PARENT)

@@ -1338,6 +1338,20 @@ _BRANCH_SUMMARIES = OrderedDict()
 _BRANCH_SUMMARY_LOCK = threading.Lock()
 
 
+def branch_summary(conv):
+    users = [t for t in conv['turns'] if t['type'] == 'user']
+    index = conv.get('fork_user_index')
+    first = users[index] if type(index) is int and 0 <= index < len(users) else {}
+    # Use the inherited prefix actually visible in this child. Its parent's
+    # current tail can include work that happened long after the fork.
+    shared = users[index - 1] if first and index > 0 else {}
+    last = users[-1] if users else {}
+    verified = last.get('branch_user_verified', True)
+    return {'id': conv['id'], 'latest': last.get('text', '')[:500] if verified else '',
+            'latest_verified': verified, 'first': first.get('text', '')[:180],
+            'shared': shared.get('text', '')[:180] if shared.get('branch_user_verified', True) else ''}
+
+
 def extract_conversation(jsonl_path, include_rewound=False):
     """Present the shared Claude message model as browser turns."""
     model = claude_messages.read(jsonl_path, include_rewound=include_rewound)
@@ -3980,6 +3994,19 @@ class Handler(BaseHTTPRequestHandler):
                 resolved_from = conversation_index().get(sid)
                 record_id = resolved_from or sid
                 conversation = dict(conversation_for_record(record_id) or {})
+                if conversation.get('branch_parent_id') and pi_source.is_pi_path(jsonl):
+                    # A Pi fork compares entry identities with its parent. Replacing
+                    # that parent must invalidate both the live reader and the preview.
+                    parent_info = _cache.get(str(jsonl)) or {}
+                    parent = parent_info.get('pi_parent_path')
+                    if isinstance(parent, str):
+                        path = Path(jsonl).parent / parent
+                        if pi_source.is_pi_path(path):
+                            try:
+                                st = path.stat()
+                                fingerprint += f':parent:{st.st_ino}:{st.st_size}:{st.st_mtime_ns}'
+                            except OSError:
+                                fingerprint += ':missing-parent'
                 if resolved_from:
                     conversation['resolved_from_conversation_id'] = sid
                 conversation_state = {}
@@ -4040,11 +4067,7 @@ class Handler(BaseHTTPRequestHandler):
                 conv['older_notes'] = note_state['older_notes']
                 conv['fingerprint'] = fingerprint
                 if is_summary:
-                    users = [t for t in conv['turns'] if t['type'] == 'user']
-                    index = conv.get('fork_user_index')
-                    first = users[index] if type(index) is int and 0 <= index < len(users) else {}
-                    summary = {'id': conv['id'], 'latest': users[-1]['text'][:500] if users else '',
-                               'first': first.get('text', '')[:180]}
+                    summary = branch_summary(conv)
                     with _BRANCH_SUMMARY_LOCK:
                         _BRANCH_SUMMARIES[summary_key] = summary
                         if len(_BRANCH_SUMMARIES) > 256:

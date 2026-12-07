@@ -2001,8 +2001,13 @@
     overflow-wrap: anywhere; font-size: 12px;
   }
   .branch-row[aria-current="true"] { border-color: var(--accent); background: var(--bg-hover); }
-  .branch-row button { justify-self: start; text-align: left; }
+  .branch-row button {
+    justify-self: start; text-align: left; padding: 1px 0; color: var(--text-1);
+    font: inherit; font-weight: 600; letter-spacing: normal; text-transform: none;
+  }
+  .branch-row button:hover:not(:disabled), .card [data-act="branches"]:hover { color: var(--accent); }
   .branch-row small { color: var(--text-2); }
+  .branch-row small:empty { display: none; }
   /* Notes written on a superseded record: shown under the conversation's own note, never
      merged into it, so nothing the user typed is concatenated away or hidden. */
   .card-older-notes {
@@ -3831,7 +3836,7 @@ function openBranchTree(id) {
     const row = document.createElement('section');
     row.className = 'branch-row';
     if (current) row.setAttribute('aria-current', 'true');
-    const title = item?.display_title || item?.custom_title || item?.first_user_msg || shortId(key);
+    const title = item?.display_title || item?.custom_title || ('Untitled session · ' + shortId(key));
     const origin = item?.branch_record_id || item?.id;
     const caption = [current && 'Current session', count > 0 && (count + (count === 1 ? ' branch' : ' branches'))]
       .filter(Boolean).join(' · ');
@@ -3843,21 +3848,24 @@ function openBranchTree(id) {
         openConversation(origin, {forkStart:!!item.branch_parent_id});
       };
       const latest = document.createElement('div');
+      const shared = document.createElement('small');
       const first = document.createElement('small');
       latest.textContent = 'Loading user message…';
-      row.append(latest, first);
+      row.append(shared, first, latest);
       jobs.push(async () => {
         try {
           const members = conversationRecords(item).map(r => r.id);
           if (!members.length) members.push(item.id);
-          let message = '';
+          let preview;
           for (const record of members.reverse()) {
-            message = (await summary(record)).latest;
-            if (message || !panel.open) break;
+            preview = await summary(record);
+            if (preview.latest || preview.latest_verified === false || !panel.open) break;
           }
-          latest.textContent = message ? 'Latest user · ' + message : 'No recorded user message';
+          latest.textContent = preview.latest_verified === false ? 'Latest user message unverified'
+            : preview.latest ? 'Latest user · ' + preview.latest : 'No recorded user message';
           if (item.branch_parent_id && panel.open) {
             const evidence = await summary(origin);
+            if (evidence.shared) shared.textContent = 'Shared through · ' + evidence.shared;
             first.textContent = evidence.first ? 'Branch starts · ' + evidence.first : 'First post-fork message unverified';
           }
         } catch { latest.textContent = 'Could not read branch messages'; }
