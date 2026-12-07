@@ -94,6 +94,41 @@ class HumanTurnRuleTests(unittest.TestCase):
         rows[0].pop('sessionId')
         self.assertIsNone(server.extract_conversation(self.write(rows))['fork_user_index'])
 
+    def test_branch_previews_skip_side_notices_without_moving_the_reader_anchor(self):
+        parent = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+        notice = '<side-sessions-event>Session state changed</side-sessions-event>'
+        rows = [user('Original request', 1, sessionId=parent),
+                user(notice, 2, parentUuid='u1'),
+                user('<!-- reply 1 -->\nFirst own prompt <ref>\ncopied material\n</ref>', 3, parentUuid='u2'),
+                user(notice, 4, parentUuid='u3')]
+        data = server.extract_conversation(self.write(rows))
+        users = [t for t in data['turns'] if t['type'] == 'user']
+        self.assertEqual(users[data['fork_user_index']]['text'], rows[2]['message']['content'])
+        summary = server.branch_summary(data)
+        self.assertEqual(summary['first'], 'First own prompt')
+        self.assertEqual(summary['latest'], 'First own prompt')
+        self.assertEqual(summary['shared'], 'Original request')
+
+    def test_branch_preview_preserves_html_and_code_outside_recognized_voice_markup(self):
+        ordinary = 'Explain <!-- keep this --> and the <ref>literal</ref> in this example.'
+        html = 'The tag is <ref>\nmy example\n</ref>.'
+        code = '```html\n<!-- attach -->\n<ref>\nexample\n</ref>\n```'
+        for body in [ordinary, html, code, '<!-- reply --> is HTML syntax']:
+            self.assertEqual(server._branch_preview({'text': body}, 500), body)
+        wrapped = '<!-- reply 2 -->\n' + code + '\n<!-- attach -->\nMy answer <ref>\nquoted context\n</ref>'
+        self.assertEqual(server._branch_preview({'text': wrapped}, 500), code + '\nMy answer')
+        self.assertEqual(server._branch_preview({'text': '<!-- reply -->\n' + ordinary}, 500), ordinary)
+
+    def test_voice_reply_omits_its_quoted_lead_only(self):
+        plain = '> example quote\n> another line\n\nThe answer.'
+        self.assertEqual(server._branch_preview({'text': plain}, 500), plain)
+        wrapped = '<!-- reply 2 -->\n' + plain + '\n<!-- reply -->\n> other quote\n\nSecond answer.'
+        self.assertEqual(server._branch_preview({'text': wrapped}, 500), 'The answer.\nSecond answer.')
+        only_quote = {'type': 'user', 'text': '<!-- reply -->\n> Context only'}
+        summary = server.branch_summary({'id':'sample', 'turns':[only_quote], 'fork_user_index':0})
+        self.assertEqual(summary['first'], '')
+        self.assertFalse(summary['latest_verified'])
+
     def kinds(self, path):
         return [t['type'] for t in self.turns(path)]
 

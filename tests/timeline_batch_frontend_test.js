@@ -38,6 +38,7 @@ const context = vm.createContext({
   renderCard: m => `<c ${m.id}>`,
   bindCardEvents(cards) { fake.bound += cards ? cards.length : fake.cards.length; },
   syncCollapseAllBtn() {},
+  watchFeedFooters() {}, dashboardFeed: null,
 });
 vm.runInContext(html.slice(from, to), context);
 const items = Array.from({length: 400}, (_, i) => ({id: 's' + i, t: i}));

@@ -35,7 +35,9 @@ python3 server.py          # → http://127.0.0.1:47821
 
 Open <http://127.0.0.1:47821>. The first scan takes 10–30s depending on how many sessions you have; after that it only re-reads files whose `mtime` changed.
 
-A card's **Branch tree** opens its family of recorded user forks. Each entry shows the session title and latest user message. Select a branch or choose **Branch start** in the reader to highlight its first verified user message. When source records cannot establish that message, the reader explains the missing evidence.
+The timeline loads the newest cards first. Scroll down to retrieve older cards. While you browse, the dashboard checks for changes to the cards in view.
+
+Choose **Branch tree** on a card to follow the path from the original session to your current branch. At each fork you can see the last shared user message when the transcript records it. Select a branch to compare its first new user message with its latest one, or open the full tree to explore related sessions. The reader can take you to the first verified user message after a fork.
 
 Run `python3 session_logbook_cli.py open-search` to open the dashboard with clipboard text already searched. An empty clipboard focuses the search field. A shortcut can invoke the same command, and `--port` selects a dashboard on a custom local port. The equivalent browser route is `/?q=<URL-encoded text>`.
 

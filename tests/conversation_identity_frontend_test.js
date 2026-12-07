@@ -30,7 +30,7 @@ vm.runInContext(section('// ---------- Conversation identity ----------',
 vm.runInContext(section('function cardDefaultCollapsed(scope)',
                         'function renderDots('), context);
 vm.runInContext(section('function displayedItems()', 'let _hasRendered'), context);
-vm.runInContext(section('function applySearchHits(hits', 'async function load()'), context);
+vm.runInContext(section('function applySearchHits(hits', 'async function load('), context);
 vm.runInContext(section('function pruneCardCollapsed()', 'const _saved ='), context);
 
 const run = s => vm.runInContext(s, context);
@@ -233,7 +233,7 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
   run(`assert.deepEqual(posted, [], 'cancelling must not write');
        assert.deepEqual(toasts, []);`);
 
-  vm.runInContext(section('function branchRows(', 'function openBranchTree('), context);
+  vm.runInContext(section('function branchRows(', 'async function openBranchTree('), context);
   run(`
     setItems([{id:'root', branch_children:true}, {id:'left', branch_parent_id:'root'},
               {id:'right', branch_parent_id:'root'}, {id:'leaf', branch_parent_id:'left'},
@@ -245,6 +245,37 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
       assert.deepEqual(rows.filter(r => r.current).map(r => r.key), [current]);
     }
   `);
+  run(`
+    // A paginated/search list may contain none of the family's ancestors.
+    const branchCards = [{id:'sibling', branch_parent_id:'lost'}, {id:'middle', branch_parent_id:'lost'},
+                         {id:'physical-child', conversation_id:'child', branch_parent_id:'middle'}];
+    const family = branchRows('child', branchCards), familyMap = new Map(family.map(r => [r.key,r]));
+    assert.deepEqual(branchPath(familyMap,'child').map(r=>r.key), ['lost','middle','child']);
+    assert.equal(familyMap.get('lost').item, undefined);
+    assert.equal(familyMap.get('child').current, true);
+    familyMap.get('child').first = 'Original prompt';
+    assert.deepEqual([...matchingBranchKeys(family,familyMap,'original PROMPT')].sort(), ['child','lost','middle']);
+    assert.equal(matchingBranchKeys(family,familyMap,'absent').size,0);
+  `);
+  await run(`(async () => {
+    const row = {item:{id:'now', branch_parent_id:'parent', branch_record_id:'origin',
+                       conversation_records:[{id:'origin'},{id:'now'}]}};
+    const reads = [];
+    await loadBranchPreview(row, async id => {
+      reads.push(id);
+      return id === 'origin' ? {first:'Branch start', shared:'Verified prefix', latest:'Older text'}
+                             : {latest:'', latest_verified:false};
+    });
+    assert.deepEqual(reads, ['origin','now']);
+    assert.equal(row.first,'Branch start'); assert.equal(row.shared,'Verified prefix');
+    assert.equal(row.latest, ''); assert.equal(row.latestUnverified,true);
+    const partial = {item:row.item};
+    await loadBranchPreview(partial, async id => {
+      if (id === 'origin') throw Error();
+      return {latest:'Current record'};
+    });
+    assert.equal(partial.originFailed,true); assert.equal(partial.latest,'Current record');
+  })()`);
   vm.runInContext(section('function renderCard(', 'function renderMsg('), context);
   run(`
     const ICONS = {}, renderMsg = () => '', projectKey = () => '',
@@ -264,6 +295,21 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
     assert.ok(renderCard({id:'parent', branch_children:true}).includes('data-act="branches"'));
     assert.ok(!renderCard({id:'unrelated'}).includes('data-act="branches"'));
   `);
+  const keyboard = vm.createContext({assert});
+  vm.runInContext(`
+    let handler, stopped = 0, prevented = 0, switched = 0, focused = 0, selected = 0;
+    const panel = {addEventListener: (_, fn) => { handler = fn; }};
+    const search = {hidden:true, focus:()=>focused++, select:()=>selected++};
+    const $ = key => key === '.branch-layout' ? {hidden:false} : {click:()=>switched++};
+  `, keyboard);
+  vm.runInContext(section("  panel.addEventListener('keydown', event =>", "  panel.addEventListener('close'"), keyboard);
+  vm.runInContext(`
+    const event = {stopPropagation:()=>stopped++, preventDefault:()=>prevented++};
+    handler({...event, key:'Escape'});
+    assert.equal(stopped,1); assert.equal(prevented,0);
+    handler({...event, ctrlKey:true, code:'KeyF'});
+    assert.deepEqual([switched,focused,selected,prevented], [1,1,1,1]);
+  `, keyboard);
   const jump = vm.createContext({assert});
   vm.runInContext(section('function jumpToFork(', 'function closeConversation('), jump);
   vm.runInContext(`

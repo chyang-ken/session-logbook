@@ -38,7 +38,7 @@ from sources import kimi as kimi_source
 from sources import pi as pi_source
 from sources import handoff, redact
 from sources import scan_cache, search_text
-from sources import session_identity
+from sources import session_identity, session_feed
 
 # ---------- Config ----------
 HOST = "127.0.0.1"
@@ -183,6 +183,7 @@ _scan_cache_dirty = False
 _saved_scan_cache = (None, None)
 _reload_scan_cache = False
 _last_scan_result = None  # Reuse one result for overlapping refresh requests.
+_published_scan = None  # Atomic (generation, items, completion time) for the list feed.
 # Bumped on every scan-cache mutation so derived views (conversation identity) know when
 # the underlying record set changed without diffing thousands of entries.
 _cache_generation = 0
@@ -1338,18 +1339,63 @@ _BRANCH_SUMMARIES = OrderedDict()
 _BRANCH_SUMMARY_LOCK = threading.Lock()
 
 
+_BRANCH_VOICE_MARKER = re.compile(r"^[ \t]*<!--[ \t]*(?:reply(?:[ \t]+[0-9]+)?|attach)[ \t]*-->[ \t]*$", re.M)
+_BRANCH_VOICE_REF = re.compile(r"<ref>\r?\n.*?\r?\n</ref>", re.S)
+_BRANCH_QUOTED_REPLY = re.compile(r"\A(?:[ \t]*>[^\n]*(?:\n|$))+(?:[ \t]*\r?\n)*")
+_BRANCH_CODE_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+
+
+def _branch_preview(turn, length):
+    if not turn.get("branch_user_verified", True):
+        return ""
+    text = turn.get("text", "")
+    if not _BRANCH_VOICE_MARKER.match(text.lstrip()):
+        return text[:length]
+    # Only a known, standalone voice marker identifies the wrapper. Inside it,
+    # quoted blocks have tag-delimited newlines; inline XML and code stay intact.
+    pieces, prose, fence = [], [], ""
+    reply_header = False
+
+    def flush():
+        value = _BRANCH_VOICE_REF.sub("", "".join(prose))
+        if reply_header:
+            value = _BRANCH_QUOTED_REPLY.sub("", value.lstrip("\r\n"))
+        pieces.append(value)
+        prose.clear()
+
+    for line in text.splitlines(keepends=True):
+        marker = _BRANCH_CODE_FENCE.match(line)
+        if marker and not fence:
+            flush()
+            reply_header = False
+            fence = marker[1]
+            pieces.append(line)
+        elif fence:
+            pieces.append(line)
+            if marker and line.strip() == marker[1] and marker[1].startswith(fence):
+                fence = ""
+        elif _BRANCH_VOICE_MARKER.fullmatch(line.rstrip("\r\n")):
+            flush()
+            reply_header = "reply" in line
+        else:
+            prose.append(line)
+    flush()
+    return "".join(pieces).strip()[:length]
+
+
 def branch_summary(conv):
     users = [t for t in conv['turns'] if t['type'] == 'user']
     index = conv.get('fork_user_index')
     first = users[index] if type(index) is int and 0 <= index < len(users) else {}
     # Use the inherited prefix actually visible in this child. Its parent's
     # current tail can include work that happened long after the fork.
-    shared = users[index - 1] if first and index > 0 else {}
-    last = users[-1] if users else {}
-    verified = last.get('branch_user_verified', True)
-    return {'id': conv['id'], 'latest': last.get('text', '')[:500] if verified else '',
-            'latest_verified': verified, 'first': first.get('text', '')[:180],
-            'shared': shared.get('text', '')[:180] if shared.get('branch_user_verified', True) else ''}
+    shared = next((users[i] for i in range(index - 1, -1, -1)
+                   if not users[i].get('branch_user_notice')), {}) if first else {}
+    last = next((t for t in reversed(users) if not t.get('branch_user_notice')), {})
+    latest = _branch_preview(last, 500)
+    return {'id': conv['id'], 'latest': latest,
+            'latest_verified': last.get('branch_user_verified', True) and bool(latest or not last),
+            'first': _branch_preview(first, 180), 'shared': _branch_preview(shared, 180)}
 
 
 def extract_conversation(jsonl_path, include_rewound=False):
@@ -1378,8 +1424,10 @@ def extract_conversation(jsonl_path, include_rewound=False):
             saw_inherited = True
             if child_started:
                 boundary_valid = False
-        if (entry.get('body') or {}).get('kind') == 'user':
-            if first_child_user is None:
+        body = entry.get('body') or {}
+        side_notice = body.get('kind') == 'user' and body['text'].lstrip().startswith('<side-sessions-event>')
+        if body.get('kind') == 'user':
+            if first_child_user is None and not side_notice:
                 if not owner:
                     boundary_valid = False
                 elif owner == jsonl_path.stem and saw_inherited:
@@ -1459,7 +1507,10 @@ def extract_conversation(jsonl_path, include_rewound=False):
                 turns.append({'type': 'system_notification', 'kind': 'harness_note',
                               'text': _truncate_conv(body['text'], CONV_HARNESS_NOTE_MAX), 'ts': ts})
             else:
-                turns.append({'type': body['kind'], 'text': _truncate_conv(body['text'], CONV_USER_MAX), 'ts': ts})
+                turn = {'type': body['kind'], 'text': _truncate_conv(body['text'], CONV_USER_MAX), 'ts': ts}
+                if side_notice:
+                    turn['branch_user_notice'] = True
+                turns.append(turn)
     close_error_run()
     titles = [title for raw in model['custom_titles'] if (title := _clean_custom_title(raw))]
     return {
@@ -1848,7 +1899,7 @@ def compute_scope(session_meta, state_entry, now=None):
 # ---------- Scanning ----------
 def scan_sessions(force=False, *, coalesce=False):
     """Scan all Claude + Codex sessions, update cache incrementally, and return items by descending mtime."""
-    global _search_snapshot, _last_scan_at, _last_scan_result
+    global _search_snapshot, _last_scan_at, _last_scan_result, _published_scan
     previous = _last_scan_result
     with _SCAN_LOCK:
         if coalesce and not force and previous is not _last_scan_result:
@@ -1857,6 +1908,7 @@ def scan_sessions(force=False, *, coalesce=False):
         _search_snapshot = list(_cache.items())
         _last_scan_at = time.time()
         _last_scan_result = items
+        _published_scan = _cache_generation, items, _last_scan_at
         return items
 
 
@@ -2327,13 +2379,14 @@ def enriched_sessions():
     return _session_cards(scan_sessions(coalesce=True))
 
 
-def _session_cards(items, conversation_facts=None):
+def _session_cards(items, conversation_facts=None, state=None):
     """Apply the list's card presentation and state to the supplied record metadata."""
+    state = _state if state is None else state
     now = time.time()
     result = []
     for m in items:
         sid = m["id"]
-        st = _state.get(sid, {})
+        st = state.get(sid, {})
         scope = compute_scope(m, st, now=now)
         item = dict(m)
         item.setdefault("source", "claude")
@@ -2361,7 +2414,7 @@ def _session_cards(items, conversation_facts=None):
         if (item.get("conversation_current_id") or sid) != sid:
             continue  # Superseded record: its card keeps reporting its own state.
         records = [r["id"] for r in item.get("conversation_records") or []] or [sid]
-        merged = session_identity.merge_conversation_state(records, sid, _state)
+        merged = session_identity.merge_conversation_state(records, sid, state)
         item["archived"] = _effective_archived(item, merged["archived_entry"])
         item["archived_at"] = merged["archived_at"]
         item["starred"] = merged["starred"]
@@ -2377,43 +2430,111 @@ def _session_cards(items, conversation_facts=None):
     return result
 
 
+_feed_stamp = None
+_feed_state = {}
+_feed_descriptors = ()
+_feed_descriptor_check = 0.0
+
+
+def _feed_scan(refresh_after):
+    """Use a completed scan, or the warm disk cache at startup, while background discovery runs."""
+    global _published_scan
+    published = _published_scan
+    if published is None or (refresh_after is not None and published[2] < refresh_after):
+        with _SCAN_LOCK:
+            published = _published_scan
+            if refresh_after is not None:
+                if published is None or published[2] < refresh_after:
+                    scan_sessions(coalesce=True)
+            elif published is None:
+                if _cache:
+                    items = _dedup_by_id(sorted(_cache.values(), key=activity_time, reverse=True))
+                    _published_scan = _cache_generation, items, 0
+                else:
+                    scan_sessions(coalesce=True)
+            published = _published_scan
+    if (time.time() - published[2] >= READER_RESCAN_S
+            and _BACKGROUND_SCAN.acquire(blocking=False)):
+        threading.Thread(target=_background_scan, daemon=True).start()
+    return published[:2]
+
+
+def _feed_cards(cold, refresh_after):
+    """Publish cards once per source/state change; cursor pages need no source scan."""
+    global _feed_stamp, _feed_state, _feed_descriptors, _feed_descriptor_check
+    now = time.monotonic()
+    generation, items = _feed_scan(refresh_after)
+    if cold or refresh_after is not None or now - _feed_descriptor_check >= CONVERSATION_MEMO_TTL:
+        descriptors = []
+        for path in claude_desktop.DESKTOP_ROOT.glob("*/*/local_*.json"):
+            try:
+                st = path.stat()
+            except OSError:
+                continue
+            descriptors.append((str(path), st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
+        _feed_descriptors = tuple(sorted(descriptors))
+        _feed_descriptor_check = now
+    stamp = (generation, _feed_descriptors)
+    state = _state.copy()  # State writers replace entries; keep the version this feed publishes.
+    if not cold and stamp == _feed_stamp and state == _feed_state:
+        return None
+    cards = _session_cards(items, state=state)
+    _feed_state, _feed_stamp = state, stamp
+    return cards
+
+
+_session_feed = session_feed.SessionFeed(_feed_cards)
+
+
 def _search_result_cards(hits):
     """Build cards for the matched conversations without scanning or serving the full list."""
     if not hits:
         return []
+    cached = _search_cache_items()
     facts = _search_conversations()
     current_ids = {hit.get("conversation_current_id") or hit["id"] for hit in hits}
-    linked = [facts.get(sid, {}) for sid in current_ids]
-    if any(f.get("branch_children") or f.get("branch_parent_id") for f in linked):
-        # The card's Branch tree action needs the other current cards in the same tree.
-        current_by_conversation = {}
-        neighbors = {}
-        for sid, record in facts.items():
-            if sid != record.get("conversation_current_id"):
-                continue
-            cid = record["conversation_id"]
-            current_by_conversation[cid] = sid
-            parent = record.get("branch_parent_id")
-            if parent:
-                neighbors.setdefault(cid, []).append(parent)
-                neighbors.setdefault(parent, []).append(cid)
-        pending = [f["conversation_id"] for f in linked if f.get("conversation_id") in neighbors]
-        visited = set()
-        while pending:
-            cid = pending.pop()
-            if cid in visited:
-                continue
-            visited.add(cid)
-            if cid in current_by_conversation:
-                current_ids.add(current_by_conversation[cid])
-            pending.extend(neighbors.get(cid, []))
+    return _related_record_cards(cached, facts, current_ids, [hit["id"] for hit in hits])
+
+
+def _related_record_cards(cached, facts, current_ids, additional_ids=()):
     members = set(current_ids)
     for sid in current_ids:
         members.update(r["id"] for r in facts.get(sid, {}).get("conversation_records", []))
-    members.update(hit["id"] for hit in hits)
-    selected = [m for _, m in _search_cache_items() if m.get("id") in members]
+    members.update(additional_ids)
+    selected = [m for _, m in cached if m.get("id") in members]
     records = _dedup_by_id(sorted(selected, key=activity_time, reverse=True))
     return _session_cards(records, facts)
+
+
+def branch_family(session_id):
+    """Read one connected fork family, independently of the visible or filtered list."""
+    cached = _search_cache_items()
+    facts = _search_conversations()
+    current = {f["conversation_id"]: sid for sid, f in facts.items()
+               if f.get("conversation_current_id") == sid}
+    origin = facts.get(session_id) or facts.get(current.get(session_id))
+    if not origin:
+        return None
+    neighbors = {}
+    for cid, sid in current.items():
+        parent = facts[sid].get("branch_parent_id")
+        if parent:
+            neighbors.setdefault(parent, []).append(cid)
+            neighbors.setdefault(cid, []).append(parent)
+    pending, visited = [origin["conversation_id"]], set()
+    while pending:
+        cid = pending.pop()
+        if cid not in visited:
+            visited.add(cid)
+            pending.extend(neighbors.get(cid, ()))
+    ids = {current[cid] for cid in visited if cid in current}
+    # The view needs titles, identity and physical record ids for evidence. Exclude
+    # card bodies, transcript paths and personal notes from the family response.
+    fields = ("id", "display_title", "conversation_id", "conversation_current_id",
+              "conversation_records", "branch_parent_id", "branch_record_id", "branch_children")
+    cards = [{key: m[key] for key in fields if key in m}
+             for m in _related_record_cards(cached, facts, ids) if m["id"] in ids]
+    return {"current": origin["conversation_id"], "cards": cards}
 
 
 # ---------- Full-text search ----------
@@ -3924,10 +4045,24 @@ class Handler(BaseHTTPRequestHandler):
                 extra_headers={"Cache-Control": "no-cache"},
             )
 
+        branch_route = re.fullmatch(r"/api/sessions/([^/]+)/branches", path)
+        if branch_route:
+            family = branch_family(urllib.parse.unquote(branch_route[1]))
+            if family is None:
+                return self._send_json(404, {"error": "Session not found"})
+            return self._send_json(200, family)
+
         if path == "/api/session-choices":
             from sources.session_identity import session_choices
             source = (qs.get("source") or [None])[0]
             return self._send_json(200, session_choices(enriched_sessions(), source=source))
+
+        if path == "/api/session-feed":
+            try:
+                result = _session_feed.page(qs)
+            except ValueError as e:
+                return self._send_json(400, {"error": str(e)})
+            return self._send_json(200, result)
 
         if path == "/api/sessions":
             return self._send_json(200, enriched_sessions())

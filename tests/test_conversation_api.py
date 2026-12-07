@@ -332,6 +332,35 @@ class HttpTests(ApiFixture):
         with urllib.request.urlopen(request, timeout=10) as response:
             return json.loads(response.read().decode("utf-8"))
 
+    def test_session_feed_pins_merged_cards_and_immediately_reports_state_changes(self):
+        with mock.patch.object(server, "_session_feed", server.session_feed.SessionFeed(server._feed_cards)):
+            first = self.get("/api/session-feed?recent_days=all&limit=1")
+            second = self.get("/api/session-feed?recent_days=all&limit=1&cursor=" + first["next"])
+            cards = {row["id"]: row for page in (first, second) for row in page["cards"]}
+            self.assertEqual(set(cards), {LONE, R3})
+            self.assertEqual(cards[R3]["conversation_id"], CONVERSATION)
+            self.assertEqual(len(cards[R3]["conversation_records"]), 3)
+            self.post(CONVERSATION, "star", {"starred": True})
+            delta = self.get("/api/session-feed?recent_days=all&limit=1&loaded=2&since="
+                             + first["revision"])
+            self.assertEqual([row["id"] for row in delta["cards"]], [R3])
+            self.assertTrue(delta["cards"][0]["starred"])
+            self.post(CONVERSATION, "archive", {"archived": True})
+            archived = self.get("/api/session-feed?recent_days=all&limit=1&loaded=2&refresh=1&since="
+                                + delta["revision"])
+            self.assertEqual(archived["removed"], [R3])
+            self.assertEqual(archived["total"], 1)
+
+            # A transcript created during search must be visible as soon as the user
+            # clears the search or manually refreshes, even inside the scan cooldown.
+            new_id = "eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"
+            (self.projects / SLUG / f"{new_id}.jsonl").write_text(
+                json.dumps(user("new synthetic question", 12, new_id)) + "\n")
+            synced = self.get("/api/session-feed?recent_days=all&limit=1&loaded=2&refresh=1&since="
+                              + archived["revision"])
+            self.assertEqual([row["id"] for row in synced["cards"]], [new_id])
+            self.assertEqual(synced["total"], 2)
+
     def test_reader_does_not_wait_behind_a_running_scan(self):
         # A list refresh holds the scan lock; opening a Session answers from the cache as
         # it stands instead of waiting, with its Desktop rewind facts intact.
