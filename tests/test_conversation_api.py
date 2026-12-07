@@ -407,6 +407,21 @@ class HttpTests(ApiFixture):
         # Per-record snippets stay, so the evidence is still traceable to one file.
         self.assertTrue(hits[R1]["snippets"])
 
+    def test_cold_search_returns_matching_cards_without_listing_every_session(self):
+        self.state[R1] = {"starred": True, "title_override": "Earlier title"}
+        all_cards = self.items()
+        url = "/api/search?q=" + R1 + "&limit=20"
+        with mock.patch.object(server, "scan_sessions", side_effect=AssertionError("full scan")):
+            ordinary = self.get(url)
+            first = self.get(url + "&include_cards=1")
+        self.assertNotIn("cards", ordinary)
+        self.assertEqual(first["hits"], ordinary["hits"])
+        self.assertEqual(first["next"], ordinary["next"])
+        cards = {card["id"]: card for card in first["cards"]}
+        self.assertEqual(cards, {sid: all_cards[sid] for sid in (R1, R2, R3)})
+        self.assertTrue(cards[R3]["starred"])
+        self.assertEqual(cards[R3]["title_override"], "Earlier title")
+
     def test_a_write_to_a_superseded_record_lands_on_the_current_one(self):
         self.post(R1, "note", {"note": "typed while looking at the old card"})
         self.assertEqual(self.state[R3]["note"], "typed while looking at the old card")

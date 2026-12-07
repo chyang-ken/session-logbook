@@ -111,7 +111,7 @@ BRIEF_TIMEOUT_SEC = 180  # claude -p call timeout; measured ~10-15s, leaving 12x
 # Search
 SEARCH_SNIPPET_CONTEXT = 60   # how many characters to take on each side of a match
 SEARCH_MAX_SNIPPETS = 3       # max snippets returned per session
-SEARCH_PAGE_FIRST_SLICE = 200  # records searched for a page before the slice doubles
+SEARCH_PAGE_FIRST_SLICE = 24  # records searched for a page before the slice doubles
 # A page also ends early on time. A rare phrase (say, the last message of a session) matches
 # a handful of records, so waiting for `limit` matches meant searching the whole library
 # before the first one was shown: over ten seconds on a busy machine. A page with at least
@@ -2324,9 +2324,12 @@ def enriched_sessions():
     record's fields. Superseded records keep their own values: they are evidence of what the
     user did to that file, not a second opinion about the conversation.
     """
-    items = scan_sessions(coalesce=True)
-    import time as _time
-    now = _time.time()
+    return _session_cards(scan_sessions(coalesce=True))
+
+
+def _session_cards(items, conversation_facts=None):
+    """Apply the list's card presentation and state to the supplied record metadata."""
+    now = time.time()
     result = []
     for m in items:
         sid = m["id"]
@@ -2346,7 +2349,13 @@ def enriched_sessions():
         item["display_title"] = item["title_override"] or item.get("custom_title", "")
         item["human_confirmed"] = bool(st.get("human_confirmed"))
         result.append(item)
-    result = annotate_conversations(claude_desktop.annotate_sessions(result))
+    if any(item["source"] == "claude" for item in result):
+        result = claude_desktop.annotate_sessions(result)
+    if conversation_facts is None:
+        result = annotate_conversations(result)
+    else:
+        for item in result:
+            item.update(conversation_facts.get(item["id"], {}))
     for item in result:
         sid = item["id"]
         if (item.get("conversation_current_id") or sid) != sid:
@@ -2366,6 +2375,45 @@ def enriched_sessions():
         item["scope"] = compute_scope(
             item, dict(merged["archived_entry"], starred=merged["starred"]), now=now)
     return result
+
+
+def _search_result_cards(hits):
+    """Build cards for the matched conversations without scanning or serving the full list."""
+    if not hits:
+        return []
+    facts = _search_conversations()
+    current_ids = {hit.get("conversation_current_id") or hit["id"] for hit in hits}
+    linked = [facts.get(sid, {}) for sid in current_ids]
+    if any(f.get("branch_children") or f.get("branch_parent_id") for f in linked):
+        # The card's Branch tree action needs the other current cards in the same tree.
+        current_by_conversation = {}
+        neighbors = {}
+        for sid, record in facts.items():
+            if sid != record.get("conversation_current_id"):
+                continue
+            cid = record["conversation_id"]
+            current_by_conversation[cid] = sid
+            parent = record.get("branch_parent_id")
+            if parent:
+                neighbors.setdefault(cid, []).append(parent)
+                neighbors.setdefault(parent, []).append(cid)
+        pending = [f["conversation_id"] for f in linked if f.get("conversation_id") in neighbors]
+        visited = set()
+        while pending:
+            cid = pending.pop()
+            if cid in visited:
+                continue
+            visited.add(cid)
+            if cid in current_by_conversation:
+                current_ids.add(current_by_conversation[cid])
+            pending.extend(neighbors.get(cid, []))
+    members = set(current_ids)
+    for sid in current_ids:
+        members.update(r["id"] for r in facts.get(sid, {}).get("conversation_records", []))
+    members.update(hit["id"] for hit in hits)
+    selected = [m for _, m in _search_cache_items() if m.get("id") in members]
+    records = _dedup_by_id(sorted(selected, key=activity_time, reverse=True))
+    return _session_cards(records, facts)
 
 
 # ---------- Full-text search ----------
@@ -2826,17 +2874,15 @@ def _text_index(terms, paths):
     return hits, {source for source, _ in items}.difference(unindexed)
 
 
-def _text_prefilter(terms, paths, index=None):
+def _text_prefilter(terms, paths):
     """Paths whose searchable text may hold every term; same contract as _rg_prefilter.
 
     Uses the search-text sidecars where they are fresh (see sources/search_text.py) and
     the raw-file prefilter for every other path, so a missing or stale sidecar costs time,
     never a result. None when ripgrep is unavailable, as for _rg_prefilter.
 
-    index, when given, is a _text_index() already computed over a superset of `paths`.
     """
-    if index is None:
-        index = _text_index(terms, paths)
+    index = _text_index(terms, paths)
     if index is None:
         return _rg_prefilter(terms, paths)
     hits, covered = index
@@ -3173,13 +3219,9 @@ def search_sessions_page(query: str, limit: int, cursor=None):
                    if (activity_time(meta), key) < after]
     hits, start, size = [], 0, SEARCH_PAGE_FIRST_SLICE
     began = time.monotonic()
-    context = _search_context(ordered)
-    # One pass over the sidecars answers every slice of this page: reading 4% of the
-    # library once is cheaper than starting ripgrep again for each slice.
-    context["text_index"] = _text_index(terms, [Path(m["jsonl_path"]) for _, m in ordered])
     while start < len(ordered) and len(hits) < limit:
         chunk = ordered[start:start + size]
-        hits.extend(_search_slice(terms, chunk, context))
+        hits.extend(_search_slice(terms, chunk))
         start += len(chunk)
         size = min(size * 2, SEARCH_PAGE_MAX_SLICE)
         spent = time.monotonic() - began
@@ -3200,42 +3242,6 @@ def _is_pi_path(path):
             _PI_PATH_MEMO.clear()
         _PI_PATH_MEMO[key] = pi_source.is_pi_path(path)
     return _PI_PATH_MEMO[key]
-
-
-def _search_context(ordered):
-    """Work every slice of one search shares, done once for all of `ordered`.
-
-    A Codex continuation also carries text from ancestor files, so its own file is not
-    enough evidence to skip it; `chains` maps each such record to every physical file of
-    its effective history (from the history index, whose catalogue walk is the costly
-    part). `conversations` carries conversation identity for the hits.
-    """
-    inherited = {
-        Path(m["jsonl_path"]) for _, m in ordered
-        if codex_source.is_codex_path(Path(m["jsonl_path"]))
-        and (_codex_head_meta(Path(m["jsonl_path"])) or {}).get("history_base")
-    }
-    conversations = {}
-    try:
-        conversations = _search_conversations()
-    except Exception as e:  # identity is additive; search must never fail because of it
-        print(f"[warn] conversation identity unavailable for search: {e}", file=sys.stderr)
-    return {"inherited": inherited, "chains": None, "conversations": conversations}
-
-
-def _context_chains(context):
-    """Effective-history files of every Codex continuation in the context, looked up once.
-
-    Deferred until a slice holds a continuation: the history index walks the whole Codex
-    tree to answer, which a first page of Claude records never needs.
-    """
-    if context["chains"] is None:
-        context["chains"] = {}
-        if context["inherited"]:
-            from sources import codex_history, history_index
-            context["chains"] = history_index.segment_paths(
-                context["inherited"], codex_history.resolve) or {}
-    return context["chains"]
 
 
 _CODEX_HEAD_MEMO = {}
@@ -3262,18 +3268,8 @@ def _codex_head_meta(path):
     return held[1]
 
 
-def _chain_term_hits(terms, context, chains):
-    """Per term, the continuation history files whose searchable text holds it, or None.
-
-    A paged search answers this once for every continuation in the page (`chains` of a
-    page-level context are filled on first use), not once per slice.
-    """
-    if "chain_term_hits" in context and context["chain_term_hits"][0] == terms:
-        return context["chain_term_hits"][1]
-    if context.get("text_index") is not None:
-        # Page-level context: cover every continuation the page can reach.
-        chains = {p: files for p, files in _context_chains(context).items()
-                  if p in context["inherited"]}
+def _chain_term_hits(terms, chains):
+    """Search each term across the physical files of this slice's continuations."""
     chain_files = sorted({f for files in chains.values() if files for f, _ in files})
     term_hits = []
     for term in terms:
@@ -3282,44 +3278,34 @@ def _chain_term_hits(terms, context, chains):
             term_hits = None
             break
         term_hits.append(hits)
-    if context.get("text_index") is not None:
-        context["chain_term_hits"] = (terms, term_hits)
     return term_hits
 
 
-def _search_slice(terms, ordered, context=None):
-    """Search the given (key, meta) records, keeping their order, and return the hits.
-
-    `context` is _search_context() over a superset of `ordered`, shared across slices.
-    """
-    if context is None:
-        context = _search_context(ordered)
-    # ripgrep prefilter: select files whose content contains every term and skip expensive
-    # per-line JSON parsing for the rest. prefiltered=None means rg is unavailable, so scan
-    # every file as before.
-    prefiltered = _text_prefilter(terms, [Path(m["jsonl_path"]) for _, m in ordered],
-                                  context.get("text_index"))
-
-    # Prefilter a Codex continuation against every physical file of its effective
-    # history; without a complete indexed history, read it in full.
-    inherited = {Path(m["jsonl_path"]) for _, m in ordered} & context["inherited"]
-    chains = {}
-    chain_hit = {}
+def _search_slice(terms, ordered):
+    """Search only this slice's sources and inherited segments, retaining activity order."""
+    # A cached transcript may have been removed since the last scan. Passing it to
+    # ripgrep makes the entire batch fail and sends every live record through Python.
+    entries = [(meta, Path(meta["jsonl_path"])) for _, meta in ordered]
+    live = [(meta, path) for meta, path in entries if devin_source.is_devin_path(path) or path.is_file()]
+    if not live:
+        return []
+    paths = [path for _, path in live]
+    prefiltered = _text_prefilter(terms, paths)
+    inherited = {path for path in paths if codex_source.is_codex_path(path)
+                 and (_codex_head_meta(path) or {}).get("history_base")}
+    chains, chain_hit = {}, {}
     if inherited and prefiltered is not None:
-        known = _context_chains(context)
-        chains = {p: known[p] for p in inherited if p in known}
-        term_hits = _chain_term_hits(terms, context, chains)
+        from sources import codex_history, history_index
+        chains = history_index.segment_paths(inherited, codex_history.resolve) or {}
+        term_hits = _chain_term_hits(terms, chains)
         if term_hits is not None:
             for path, files in chains.items():
                 if files:
                     chain_hit[str(path)] = all(any(f in hits for f, _ in files) for hits in term_hits)
 
     candidates = []
-    for key, meta in ordered:
-        jsonl_path = Path(meta["jsonl_path"])
+    for meta, jsonl_path in live:
         is_devin = devin_source.is_devin_path(jsonl_path)
-        if not is_devin and not jsonl_path.exists():
-            continue
         passed = chain_hit.get(str(jsonl_path))
         if passed is None:
             passed = (is_devin or jsonl_path in inherited or prefiltered is None
@@ -3373,7 +3359,7 @@ def _search_slice(terms, ordered, context=None):
     # A hit keeps its own record id, path and line anchors so the evidence stays traceable,
     # and carries the conversation it belongs to so a caller can fold hits without losing
     # which physical file each snippet came from.
-    conversations = context["conversations"]
+    conversations = None
 
     results = []
     for meta, jsonl_path in candidates:
@@ -3382,6 +3368,12 @@ def _search_slice(terms, ordered, context=None):
         else:
             snippets = _search_session(jsonl_path, terms, meta)
         if snippets:
+            if conversations is None:
+                try:
+                    conversations = _search_conversations()
+                except Exception as e:  # Identity is additive; keep every hit on failure.
+                    print(f"[warn] conversation identity unavailable for search: {e}", file=sys.stderr)
+                    conversations = {}
             facts = conversations.get(meta["id"]) or {}
             results.append({"id": meta["id"], "snippets": snippets,
                             "conversation_id": facts.get("conversation_id", meta["id"]),
@@ -3949,8 +3941,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(200, search_sessions(q))
             try:
                 limit = max(1, int(limit))
-                return self._send_json(200, search_sessions_page(
-                    q, limit, (qs.get("cursor") or [None])[0]))
+                page = search_sessions_page(q, limit, (qs.get("cursor") or [None])[0])
+                if qs.get("include_cards") == ["1"]:
+                    page["cards"] = _search_result_cards(page["hits"])
+                return self._send_json(200, page)
             except ValueError:
                 return self._send_json(400, {"error": "invalid limit or cursor"})
 

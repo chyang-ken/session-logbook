@@ -1974,7 +1974,17 @@
   .card-records-row a:hover { color: var(--accent); }
   .card-records-relation { color: var(--text-3); }
   .card-records-current { color: var(--text-1); }
-  .card-lineage { font-family: var(--font-mono); font-size: 11px; color: var(--text-3); margin: 4px 0 0; }
+  .card-lineage {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px;
+    margin: 0 0 6px; color: var(--text-3); font: 11px var(--font-mono);
+  }
+  .card-branch-btn {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 8px; border: 1px solid var(--border); border-radius: var(--radius);
+    background: var(--bg); color: var(--text-1); font: inherit; cursor: pointer;
+  }
+  .card-branch-btn svg { width: 14px; height: 14px; }
+  .card-branch-btn:hover, .card-branch-btn:focus-visible { color: var(--accent); border-color: currentColor; }
   .card-lineage a { color: var(--text-2); text-decoration: underline; }
   .card-lineage a:hover { color: var(--accent); }
   .branch-dialog {
@@ -2005,7 +2015,7 @@
     justify-self: start; text-align: left; padding: 1px 0; color: var(--text-1);
     font: inherit; font-weight: 600; letter-spacing: normal; text-transform: none;
   }
-  .branch-row button:hover:not(:disabled), .card [data-act="branches"]:hover { color: var(--accent); }
+  .branch-row button:hover:not(:disabled) { color: var(--accent); }
   .branch-row small { color: var(--text-2); }
   .branch-row small:empty { display: none; }
   /* Notes written on a superseded record: shown under the conversation's own note, never
@@ -2920,7 +2930,7 @@ function renderList() {
   // state.items stays unchanged (still everything the backend returned), avoiding data loss when switching.
   const { scopedItems, filtered, hiddenSuspected } = displayedItems();
 
-  if (scopedItems.length === 0) {
+  if (scopedItems.length === 0 && !(state.q && _liveSig === null)) {
     $count.textContent = '0 sessions';
     if (state.items.length === 0) {
       // Truly zero sessions (first use / completely empty): teach + point to the real workflow, not a cold "No sessions match"
@@ -2942,7 +2952,7 @@ function renderList() {
 
   // No search results: a dedicated empty state, echoing the query term + one-click clear (distinguishing "nothing found" from "didn't search")
   if (state.q && filtered.length === 0) {
-    $count.textContent = '0 / ' + scopedItems.length + ' sessions';
+    $count.textContent = _liveSig === null ? '0 matches' : '0 / ' + scopedItems.length + ' sessions';
     if (state.searchPending) {
       $count.textContent += state.searchHasPage ? ' · searching older…' : ' · searching…';
       // The query is already in the search box; repeating it here only crowded the line.
@@ -2978,7 +2988,9 @@ function renderList() {
     return;
   }
 
-  if (filtered.length === scopedItems.length) {
+  if (state.q && _liveSig === null) {
+    $count.textContent = filtered.length + (filtered.length === 1 ? ' match' : ' matches');
+  } else if (filtered.length === scopedItems.length) {
     $count.textContent = scopedItems.length + ' sessions';
   } else {
     $count.textContent = filtered.length + ' / ' + scopedItems.length + ' sessions';
@@ -3543,11 +3555,15 @@ function renderCard(m) {
         }).join('')
       }</details>`
     : '';
-  // A fork is a separate conversation; it only says where it came from.
-  const forkedFrom = m.forked_from_record_id || m.forked_from_conversation_id || '';
-  const lineageBlock = forkedFrom
-    ? `<div class="card-lineage" data-act="lineage">Forked from <a href="/?session=${encodeURIComponent(forkedFrom)}" target="_blank" rel="noopener" title="${escapeHtml(forkedFrom)}">${escapeHtml(shortId(forkedFrom))}</a></div>`
+  const forkedFrom = m.forked_from_record_id || m.forked_from_conversation_id || m.branch_parent_id || '';
+  const parentLink = forkedFrom
+    ? `<span data-act="lineage">Forked from <a href="/?session=${encodeURIComponent(forkedFrom)}" target="_blank" rel="noopener" title="${escapeHtml(forkedFrom)}">${escapeHtml(shortId(forkedFrom))}</a></span>`
     : '';
+  const treeButton = m.branch_parent_id || m.branch_children
+    ? `<button class="card-branch-btn" data-act="branches"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 9v6m0 0c7 0 12-1 12-6"/></svg>Branch tree</button>`
+    : '';
+  const lineageBlock = treeButton || parentLink
+    ? `<div class="card-lineage">${treeButton}${parentLink}</div>` : '';
   const olderNotes = Array.isArray(m.older_notes) ? m.older_notes.filter(n => n && n.note) : [];
   const olderNotesBlock = olderNotes.length
     ? `<div class="card-older-notes">${olderNotes.map(n =>
@@ -3577,9 +3593,8 @@ function renderCard(m) {
           ${filesInlineBtn}
         </div>
       </div>
-      ${recordsBlock}
       ${lineageBlock}
-      ${m.branch_parent_id || m.branch_children ? '<button class="btn" data-act="branches">Branch tree</button>' : ''}
+      ${recordsBlock}
       ${msgsBlock}
       ${matchBlock}
       ${noteBlock}
@@ -5482,7 +5497,8 @@ const SEARCH_RETRY_DELAY_MS = 500;
 
 function searchPageUrl(q, limit, cursor) {
   return '/api/search?q=' + encodeURIComponent(q) + '&limit=' + limit
-    + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '');
+    + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')
+    + (_liveSig === null ? '&include_cards=1' : '');
 }
 
 // One page, tried twice: under heavy load a single request can fail (a dropped connection
@@ -5516,6 +5532,12 @@ async function runPagedSearch(q, isStale) {
       const limit = first ? SEARCH_FIRST_PAGE : SEARCH_NEXT_PAGE;
       const page = await fetchSearchPage(searchPageUrl(q, limit, cursor), isStale);
       if (!page || isStale()) return false;
+      // A cold dashboard can display these normal cards before fetching the whole library.
+      if (_liveSig === null && page.cards?.length) {
+        const known = new Set(state.items.map(item => item.id));
+        setItems(state.items.concat(page.cards.filter(item => !known.has(item.id))));
+      }
+      if (first && _liveSig === null) markLive();
       applySearchHits(page.hits, !first);
       cursor = page.next || null;
       first = false;
@@ -5569,6 +5591,7 @@ async function refreshListAfterSearch(q, isStale) {
   const known = new Set(state.items.map(m => m.id));
   const hasNew = items.some(m => !known.has(m.id));
   setItems(items);
+  if (_liveSig === null) pruneCardCollapsed();
   _liveSig = sig;
   if (hasNew) {
     try {
@@ -5598,22 +5621,25 @@ async function startSearch(q) {
 
 async function load() {
   $count.textContent = 'loading…';
+  const seqAtStart = searchSeq;
   try {
     const res = await fetch('/api/sessions');
+    if (!res.ok) throw new Error('HTTP ' + res.status);
     setItems(await res.json());
+    _liveSig = sessionsSignature(state.items);
     pruneCardCollapsed();  // clear fold records for sessions that no longer exist
 
     // When restoring a persisted search term, fire a backend search once more
-    if (state.q) {
+    if (state.q && seqAtStart === searchSeq) {
       const seq = ++searchSeq;
       $searchWrap.classList.add('searching');
       runPagedSearch(state.q, () => seq !== searchSeq);  // the list was just fetched: no refresh after
     }
 
     render();
-    _liveSig = sessionsSignature(state.items);  // align the live baseline, avoiding an empty redraw on the very first poll right after
     markLive();  // after the first load, the heartbeat dot enters the "alive" state
   } catch (err) {
+    if (seqAtStart !== searchSeq) return;
     // C4 error state: explain + retryable + point out "the dashboard will auto-reconnect", so the user doesn't think it's fully dead
     $list.innerHTML = `<div class="empty"><div class="empty-title">Couldn't load sessions</div><div class="empty-hint">${escapeHtml(err.message)} · the dashboard will auto-reconnect</div><button class="empty-action" id="list-retry">Retry</button></div>`;
     document.getElementById('list-retry')?.addEventListener('click', load);
@@ -5646,7 +5672,12 @@ $search.addEventListener('input', () => {
       state.searchError = null;
       $searchWrap.classList.remove('searching');
       state.searchHits = {};
-      render();
+      if (_liveSig === null) {
+        $list.textContent = '';
+        load();
+      } else {
+        render();
+      }
       return;
     }
 
@@ -5654,7 +5685,7 @@ $search.addEventListener('input', () => {
   }, 250);
 });
 
-// Both URL and saved queries use the same paged search after load() fetches cards.
+// Both URL and saved queries use the same paged search on startup.
 const searchRoute = new URLSearchParams(location.search);
 if (searchRoute.has('q') && !searchRoute.has('session')) {
   const rawQuery = searchRoute.get('q');
@@ -5667,7 +5698,6 @@ if (searchRoute.has('q') && !searchRoute.has('session')) {
 } else if (state.q) {
   $search.value = state.q;
   syncSearchClear();
-  // Defer the search until load completes (triggered inside load())
 }
 
 // ---------- Source filter dropdown ----------
@@ -6048,7 +6078,8 @@ applyColLeftPct();
     document.body.classList.add('standalone');
     openConversation(sid, {standalone: true, forkStart: new URLSearchParams(location.search).get('fork') === '1', includeRewound: new URLSearchParams(location.search).get('include_rewound') === '1'});  // starts the single-session live loop once loaded
   } else {
-    load();
+    if (state.q) startSearch(state.q);
+    else load();
     scheduleLive();  // start the dashboard live heartbeat (standalone has its own loop, see startConvLive)
   }
 }

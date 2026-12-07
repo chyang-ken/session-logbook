@@ -235,6 +235,29 @@ class ConversationIdentityTests(Fixture):
         self.assertEqual(items[R3]['conversation_id'], CONVERSATION)
         self.assertEqual(items[R1]['conversation_id'], R1)
 
+    def test_explicit_desktop_user_fork_marks_both_cards(self):
+        self.descriptor('local_parent.json', sessionId=OTHER_CONVERSATION, cliSessionId=R1)
+        self.descriptor(forkedFromSessionId=OTHER_CONVERSATION,
+                        spawnedFrom={'sessionId': OTHER_CONVERSATION, 'userFork': True,
+                                     'sideSession': True})
+        items = self.by_id([self.card(R1), self.card(R3, head_session_id=R1)])
+        self.assertTrue(items[R1]['branch_children'])
+        self.assertEqual(items[R3]['branch_parent_id'], OTHER_CONVERSATION)
+        self.assertEqual(items[R3]['branch_record_id'], R3)
+        self.assertEqual(items[R3]['spawned_from_conversation_id'], OTHER_CONVERSATION)
+        self.assertEqual(items[R3]['forked_from_record_id'], R1)
+
+    def test_ambiguous_side_session_never_becomes_a_user_fork(self):
+        for flag, parent in [(None, OTHER_CONVERSATION), (False, OTHER_CONVERSATION),
+                             ('true', OTHER_CONVERSATION), (True, R4)]:
+            with self.subTest(flag=flag, parent=parent):
+                self.descriptor(forkedFromSessionId=OTHER_CONVERSATION,
+                                spawnedFrom={'sessionId': parent, 'userFork': flag,
+                                             'sideSession': True})
+                items = self.by_id([self.card(R1), self.card(R3, head_session_id=R1)])
+                self.assertNotIn('branch_parent_id', items[R3])
+                self.assertNotIn('branch_children', items[R1])
+
     def test_rule_6_filename_must_match_the_record_id(self):
         self.descriptor(priorCliSessionIds=[R1, R2],
                         rewindEdges=[self.edge(R1, R2), self.edge(R2, R3)])

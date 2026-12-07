@@ -355,14 +355,39 @@ class SearchContractTests(unittest.TestCase):
         self.assertEqual([h["id"] for h in page["hits"]], full[:1])
         self.assertIsNotNone(page["next"])
 
+    def test_first_slice_only_prefilters_its_own_files(self):
+        path = self.claude_a_path()
+        newest = (str(path), server._cache[str(path)])
+        ordered = [newest] + [(k, m) for k, m in server._search_order() if k != str(path)]
+        with mock.patch.object(server, "_search_order", return_value=ordered), \
+                mock.patch.object(server, "SEARCH_PAGE_FIRST_SLICE", 1), \
+                mock.patch.object(server, "SEARCH_PAGE_MAX_S", 0), \
+                mock.patch.object(server, "_text_index", wraps=server._text_index) as prefilter:
+            page = server.search_sessions_page("widget", 10)
+        self.assertIsNotNone(page["next"])
+        self.assertEqual([path], list(prefilter.call_args.args[1]))
+        self.assertEqual(prefilter.call_count, 1)
+
+    def test_missing_file_does_not_force_live_records_through_full_scan(self):
+        path = self.claude_a_path()
+        missing = path.with_name("removed.jsonl")
+        rows = [(str(missing), {"jsonl_path": str(missing), "id": missing.stem}),
+                (str(path), server._cache[str(path)])]
+        with mock.patch.object(server, "_text_index", return_value=None), \
+                mock.patch.object(server, "_warn_search_fallback", side_effect=AssertionError), \
+                mock.patch.object(server, "_rg_prefilter", wraps=server._rg_prefilter) as raw:
+            hits = server._search_slice(["widget"], rows)
+        self.assertEqual([m["id"] for m in hits], [CLAUDE_A])
+        self.assertEqual([path], list(raw.call_args.args[1]))
+
     def test_slices_stop_growing_at_the_cap(self):
         # The page clock is read only between slices, so slices must stop doubling.
         sizes = []
         real = server._search_slice
 
-        def spy(terms, chunk, context=None):
+        def spy(terms, chunk):
             sizes.append(len(chunk))
-            return real(terms, chunk, context)
+            return real(terms, chunk)
 
         with mock.patch.object(server, "SEARCH_PAGE_FIRST_SLICE", 1), \
                 mock.patch.object(server, "SEARCH_PAGE_MAX_SLICE", 2), \

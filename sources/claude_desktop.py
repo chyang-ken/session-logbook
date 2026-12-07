@@ -230,8 +230,8 @@ def descriptor_memberships(descriptor_root=None):
                                  else 'continuation')
         for member in members:
             claimed.setdefault(member, set()).add(desktop)
-        spawned = descriptor.get('spawnedFrom')
-        spawned = spawned.get('sessionId') if isinstance(spawned, dict) else None
+        spawn = descriptor.get('spawnedFrom')
+        spawned = spawn.get('sessionId') if isinstance(spawn, dict) else None
         forked = descriptor.get('forkedFromSessionId')
         result.append({
             'conversation_id': desktop,
@@ -241,6 +241,9 @@ def descriptor_memberships(descriptor_root=None):
             'project': project,
             'forked_from_conversation_id': forked if _identity(forked) else None,
             'spawned_from_conversation_id': spawned if _identity(spawned) else None,
+            # Desktop also uses spawnedFrom for a user-created side session.
+            'explicit_user_fork': (_identity(forked) and spawned == forked
+                                   and spawn.get('userFork') is True),
         })
     # A record two Desktop conversations both claim proves the evidence is wrong somewhere.
     # Dropping both memberships leaves the records separate instead of hiding one behind
