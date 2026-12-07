@@ -2891,6 +2891,174 @@ function isSuspected(m) {
 // Superseded records are dropped first, so every count downstream counts conversations and
 // agrees with the list. Their content is still reachable: search hits fold onto the
 // conversation's entry, and each entry lists its records.
+// ---------- Paged dashboard feed ----------
+const FEED_PAGE_SIZE = 50;
+let dashboardFeed = null;
+let feedObserver = null;
+
+function feedFilters() {
+  return new URLSearchParams({
+    view: state.viewMode === 'projects' ? 'project' : 'timeline',
+    source: state.sourceFilter, hide_suspected: state.hideOneshot ? '1' : '0',
+    recent_days: String(state.recentDays),
+  });
+}
+
+function feedWindow() {
+  return {cards: new Map(), revision: null, next: null, busy: null, error: null};
+}
+
+function currentFeed() {
+  const key = feedFilters().toString();
+  if (!dashboardFeed || dashboardFeed.key !== key) {
+    dashboardFeed = {key, root: feedWindow(), windows: new Map(), groups: [], total: 0,
+                     sourceTotal: 0, hidden: 0};
+  }
+  return dashboardFeed;
+}
+
+function groupWindow(feed, scope, project) {
+  const key = JSON.stringify([scope, project]);
+  if (!feed.windows.has(key)) feed.windows.set(key, {...feedWindow(), scope, project});
+  return feed.windows.get(key);
+}
+
+function showFeed(feed) {
+  const cards = new Map(feed.root.cards);
+  for (const group of feed.windows.values()) {
+    for (const [id, card] of group.cards) cards.set(id, card);
+  }
+  setItems([...cards.values()]);
+}
+
+// A window owns both its continuation cursor and its revision. Serialize reads of that
+// window so a slow older page can never undo a newer removal or reopen a closed filter.
+async function readFeedWindow(feed, win, more = false, force = false) {
+  if (win.busy && !force) return win.busy;
+  if (win.busy) await win.busy;
+  if (more && !win.next) return false;
+  const params = new URLSearchParams(feed.key);
+  const directory = win === feed.root && params.get('view') === 'project';
+  params.set('limit', directory ? '0' : String(FEED_PAGE_SIZE));
+  if (win.scope) { params.set('scope', win.scope); params.set('project', win.project); }
+  if (force) params.set('refresh', '1');
+  if (more) params.set('cursor', win.next);
+  else if (win.revision) {
+    params.set('since', win.revision);
+    params.set('loaded', String(directory ? 0 : Math.max(win.cards.size, FEED_PAGE_SIZE)));
+  }
+  win.busy = (async () => {
+    const res = await fetch('/api/session-feed?' + params);
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const page = await res.json();
+    if (feed !== dashboardFeed) return false;
+    let changed = !win.revision || page.reset || !!win.next !== !!page.next
+      || page.cards.length > 0 || !!page.removed?.length;
+    if (page.reset || !win.revision) win.cards.clear();
+    for (const id of page.removed || []) win.cards.delete(id);
+    for (const card of page.cards) win.cards.set(card.id, card);
+    win.revision = page.revision;
+    win.next = page.next;
+    win.error = null;
+    if (win === feed.root) {
+      changed ||= feed.total !== page.total || feed.sourceTotal !== page.source_total
+        || feed.hidden !== page.hidden_suspected;
+      feed.total = page.total;
+      feed.sourceTotal = page.source_total;
+      feed.hidden = page.hidden_suspected;
+      if (Array.isArray(page.groups) && JSON.stringify(feed.groups) !== JSON.stringify(page.groups)) {
+        changed = true;
+        feed.groups = page.groups;
+        const keys = new Set(feed.groups.map(g => JSON.stringify([g.scope, g.key])));
+        for (const key of feed.windows.keys()) if (!keys.has(key)) feed.windows.delete(key);
+      }
+    }
+    return changed;
+  })();
+  try { return await win.busy; }
+  catch (e) { win.error = e; throw e; }
+  finally { win.busy = null; }
+}
+
+function visibleGroupWindows(feed) {
+  if (state.q || state.viewMode !== 'projects') return [];
+  const visible = [];
+  for (const el of $list.querySelectorAll('.section.open .group.open')) {
+    const bounds = el.getBoundingClientRect();
+    const column = el.closest('.col').getBoundingClientRect();
+    if (!bounds.height || bounds.bottom <= Math.max(0, column.top)
+        || bounds.top >= Math.min(window.innerHeight, column.bottom)) continue;
+    const key = el.dataset.groupKey, colon = key.indexOf(':');
+    const win = feed.windows.get(JSON.stringify([key.slice(0, colon), key.slice(colon + 1)]));
+    if (win?.revision) visible.push(win);
+  }
+  return visible;
+}
+
+async function syncDashboard(feed, force = false) {
+  const directoryChanged = await readFeedWindow(feed, feed.root, false, force);
+  if (feed !== dashboardFeed) return false;
+  const changes = await Promise.all(visibleGroupWindows(feed).map(w => readFeedWindow(feed, w)));
+  return directoryChanged || changes.some(Boolean);
+}
+
+function refreshOpenedGroups(wasOpen) {
+  if (!wasOpen && !state.q) livePoll();
+}
+
+async function requestFeedCards(feed, win) {
+  if (state.q || feed !== dashboardFeed || win.busy) return;
+  try { await readFeedWindow(feed, win, !!win.revision); }
+  catch { /* The same cursor remains retryable from the footer. */ }
+  if (state.q || feed !== dashboardFeed) return;
+  showFeed(feed);
+  render();
+}
+
+function feedFooter(win) {
+  if (win.revision && !win.next) return '';
+  const key = encodeURIComponent(JSON.stringify([win.scope || '', win.project || '']));
+  return '<button type="button" class="timeline-more" data-feed-page="' + key + '">'
+    + (win.error ? 'Retry loading sessions' : 'Load more sessions') + '</button>';
+}
+
+function watchFeedFooters() {
+  feedObserver?.disconnect();
+  if (state.q || !dashboardFeed) return;
+  const feed = dashboardFeed;
+  const buttons = [...$list.querySelectorAll('[data-feed-page]')];
+  if (!buttons.length) return;
+  const target = el => {
+    const [scope, project] = JSON.parse(decodeURIComponent(el.dataset.feedPage));
+    return scope ? groupWindow(feed, scope, project) : feed.root;
+  };
+  if (typeof IntersectionObserver !== 'undefined') {
+    feedObserver = new IntersectionObserver(entries => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting || !entry.target.isConnected) continue;
+        const win = target(entry.target);
+        if (!win.error) requestFeedCards(feed, win);
+      }
+    }, {rootMargin: '240px 0px'});
+  }
+  for (const button of buttons) {
+    button.addEventListener('click', () => requestFeedCards(feed, target(button)));
+    feedObserver?.observe(button);
+  }
+}
+
+async function feedIdentities(params) {
+  params.set('identities', '1');
+  const res = await fetch('/api/session-feed?' + params);
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return (await res.json()).identities;
+}
+
+function filterChanged() {
+  if (state.q) render();
+  else load();
+}
+
 function displayedItems() {
   const entries = conversationItems();
   const scopedItems = state.sourceFilter === 'all'
@@ -2908,6 +3076,7 @@ function displayedItems() {
 let _hasRendered = false;  // The entrance animation runs only once: true on the first frame, after which all renders (including live polling) no longer replay it
 function render() {
   renderList();
+  watchFeedFooters();
   syncSearchError();
 }
 
@@ -2930,16 +3099,18 @@ function renderList() {
   // state.items stays unchanged (still everything the backend returned), avoiding data loss when switching.
   const { scopedItems, filtered, hiddenSuspected } = displayedItems();
 
-  if (scopedItems.length === 0 && !(state.q && _liveSig === null)) {
+  const feed = state.q ? null : dashboardFeed;
+  const sourceTotal = feed ? feed.sourceTotal : scopedItems.length;
+  if (!state.q && sourceTotal === 0) {
     $count.textContent = '0 sessions';
-    if (state.items.length === 0) {
+    if (state.sourceFilter === 'all') {
       // Truly zero sessions (first use / completely empty): teach + point to the real workflow, not a cold "No sessions match"
       $list.innerHTML = `<div class="empty"><div class="empty-title">No sessions yet</div><div class="empty-hint">Start a Claude / Codex session in the CLI and it will appear here automatically.</div></div>`;
     } else {
       // The source filter filtered them all out: give a one-click way back to all (not a dead end)
       $list.innerHTML = `<div class="empty"><div class="empty-title">No ${escapeHtml(state.sourceFilter)} sessions</div><button class="empty-action" id="empty-show-all">Show all sources</button></div>`;
       document.getElementById('empty-show-all')?.addEventListener('click', () => {
-        state.sourceFilter = 'all'; syncSourceFilterUI(); saveUIState(); render();
+        state.sourceFilter = 'all'; syncSourceFilterUI(); saveUIState(); filterChanged();
       });
     }
     return;
@@ -2952,7 +3123,7 @@ function renderList() {
 
   // No search results: a dedicated empty state, echoing the query term + one-click clear (distinguishing "nothing found" from "didn't search")
   if (state.q && filtered.length === 0) {
-    $count.textContent = _liveSig === null ? '0 matches' : '0 / ' + scopedItems.length + ' sessions';
+    $count.textContent = '0 matches';
     if (state.searchPending) {
       $count.textContent += state.searchHasPage ? ' · searching older…' : ' · searching…';
       // The query is already in the search box; repeating it here only crowded the line.
@@ -2964,7 +3135,7 @@ function renderList() {
     } else if (hiddenSuspected.length) {
       $list.innerHTML = `<div class="empty"><div class="empty-title">No visible matches for “${escapeHtml(state.q)}”</div><div class="empty-hint">${hiddenSuspected.length} matching suspected ${hiddenSuspected.length === 1 ? 'run is' : 'runs are'} hidden.</div><button class="empty-action" id="empty-show-suspected">Search suspected runs</button></div>`;
       document.getElementById('empty-show-suspected')?.addEventListener('click', () => {
-        state.hideOneshot = false; syncSuspectedFilterUI(); saveUIState(); render();
+        state.hideOneshot = false; syncSuspectedFilterUI(); saveUIState(); filterChanged();
       });
     } else {
       $list.innerHTML = `<div class="empty"><div class="empty-title">No matches for “${escapeHtml(state.q)}”</div><button class="empty-action" id="empty-clear-search">Clear search</button></div>`;
@@ -2975,12 +3146,13 @@ function renderList() {
     return;
   }
 
-  if (!state.q && filtered.length === 0) {
-    $count.textContent = '0 / ' + scopedItems.length + ' sessions';
-    if (hiddenSuspected.length) {
-      $list.innerHTML = `<div class="empty"><div class="empty-title">No visible sessions</div><div class="empty-hint">${hiddenSuspected.length} suspected ${hiddenSuspected.length === 1 ? 'run is' : 'runs are'} hidden.</div><button class="empty-action" id="empty-show-suspected">Show suspected runs</button></div>`;
+  if (!state.q && (feed ? feed.total : filtered.length) === 0) {
+    $count.textContent = '0 / ' + sourceTotal + ' sessions';
+    const hidden = feed ? feed.hidden : hiddenSuspected.length;
+    if (hidden) {
+      $list.innerHTML = `<div class="empty"><div class="empty-title">No visible sessions</div><div class="empty-hint">${hidden} suspected ${hidden === 1 ? 'run is' : 'runs are'} hidden.</div><button class="empty-action" id="empty-show-suspected">Show suspected runs</button></div>`;
       document.getElementById('empty-show-suspected')?.addEventListener('click', () => {
-        state.hideOneshot = false; syncSuspectedFilterUI(); saveUIState(); render();
+        state.hideOneshot = false; syncSuspectedFilterUI(); saveUIState(); filterChanged();
       });
     } else {
       $list.innerHTML = `<div class="empty"><div class="empty-title">No active sessions</div></div>`;
@@ -2988,12 +3160,12 @@ function renderList() {
     return;
   }
 
-  if (state.q && _liveSig === null) {
+  if (state.q) {
     $count.textContent = filtered.length + (filtered.length === 1 ? ' match' : ' matches');
-  } else if (filtered.length === scopedItems.length) {
-    $count.textContent = scopedItems.length + ' sessions';
+  } else if (feed.total === sourceTotal) {
+    $count.textContent = sourceTotal + ' sessions';
   } else {
-    $count.textContent = filtered.length + ' / ' + scopedItems.length + ' sessions';
+    $count.textContent = feed.total + ' / ' + sourceTotal + ' sessions';
   }
   if (state.q && state.searchPending) $count.textContent += state.searchHasPage ? ' · searching older…' : ' · searching…';
 
@@ -3050,7 +3222,8 @@ const _timeline = {key: '', shown: 0, rest: []};
 
 function timelineMoreHtml() {
   const n = _timeline.rest.length;
-  return n ? `<div class="timeline-more" id="timeline-more">${n} older ${n === 1 ? 'session' : 'sessions'}…</div>` : '';
+  if (n) return `<div class="timeline-more" id="timeline-more">${n} older ${n === 1 ? 'session' : 'sessions'}…</div>`;
+  return !state.q && dashboardFeed?.root.revision ? feedFooter(dashboardFeed.root) : '';
 }
 
 function drawMoreTimelineIfNear() {
@@ -3065,6 +3238,7 @@ function drawMoreTimelineIfNear() {
   bindCardEvents([...list.children].slice(before));
   more.remove();
   list.insertAdjacentHTML('afterend', timelineMoreHtml());
+  watchFeedFooters();
 }
 
 function drawTimeline(filtered) {
@@ -3098,9 +3272,10 @@ function syncCollapseAllBtn() {
   const btn = document.getElementById('collapse-all');
   if (!btn) return;
   const { filtered } = displayedItems();
-  if (filtered.length === 0) { btn.style.display = 'none'; return; }
+  const count = state.q ? filtered.length : dashboardFeed?.total;
+  if (!count) { btn.style.display = 'none'; return; }
   btn.style.display = '';
-  const allCollapsed = filtered.every(m => cardIsCollapsed(m));
+  const allCollapsed = filtered.length > 0 && filtered.every(m => cardIsCollapsed(m));
   btn.dataset.mode = allCollapsed ? 'expand' : 'collapse';
   btn.innerHTML = allCollapsed ? _CHEVRONS_DOWN : _CHEVRONS_UP;
   const label = allCollapsed ? 'Expand all cards' : 'Collapse all cards';
@@ -3111,12 +3286,18 @@ function syncCollapseAllBtn() {
 function bindCollapseAllBtn() {
   const btn = document.getElementById('collapse-all');
   if (!btn) return;
-  btn.addEventListener('click', () => {
-    const expand = btn.dataset.mode === 'expand';
-    const collapsed = !expand;
+  btn.addEventListener('click', async () => {
     // Expand/collapse all: explicitly set an override on every displayed card (including cards inside collapsed groups that aren't rendered into the DOM).
     // Goes through setCardCollapsed to maintain the dual Sets, consistent with the section default (cards that exactly match the default write no override, auto-pruning id buildup).
-    for (const m of displayedItems().filtered) setCardCollapsed(m, collapsed);
+    const key = feedFilters().toString(), query = state.q;
+    let items = displayedItems().filtered;
+    if (!query) {
+      try { items = await feedIdentities(feedFilters()); }
+      catch { toast('Could not load the visible sessions'); return; }
+      if (state.q || key !== feedFilters().toString()) return;
+    }
+    const collapsed = !items.every(m => cardIsCollapsed(m));
+    for (const m of items) setCardCollapsed(m, collapsed);
     // Don't go through render() — same feel as single-card collapse, avoids full-column reflow / scroll jump.
     // Directly toggle the class on rendered cards; the state of unrendered cards is already written to state, and render() applies it when their group expands.
     document.querySelectorAll('.card[data-id]').forEach(card => {
@@ -3186,7 +3367,9 @@ function renderSection(scope, items, open, searching) {
   // which updates here when recentDays changes, making the causal link between the recentDays switcher and Dusty visible.
   const titleNote = (scope === 'dusty' && typeof state.recentDays === 'number')
     ? `<span class="section-title-note">${state.recentDays}d+</span>` : '';
-  const count = items.length;
+  const directory = !searching && dashboardFeed?.root.revision
+    ? dashboardFeed.groups.filter(g => g.scope === scope) : null;
+  const count = directory ? directory.reduce((n, group) => n + group.count, 0) : items.length;
   let body;
   if (count === 0) {
     // Give the section empty state a line too: an empty Starred is an invitation (a teaching moment), not a dead end
@@ -3195,7 +3378,12 @@ function renderSection(scope, items, open, searching) {
                : '— nothing —';
     body = `<div class="section-empty">${hint}</div>`;
   } else {
-    const groups = groupItems(items);
+    const groups = directory ? directory.map(group => {
+      const win = groupWindow(dashboardFeed, scope, group.key);
+      return {...group, paths: new Set(group.paths), win,
+              items: [...win.cards.values()].filter(m => computeScope(m) === scope)
+                        .sort((a, b) => activityTime(b) - activityTime(a))};
+    }) : groupItems(items);
     body = groups.map(g => renderGroup(g, scope, searching)).join('');
   }
   const countLabel = count === 0
@@ -3255,7 +3443,7 @@ function bindSectionEvents() {
           if (!RECENT_DAYS_OPTIONS.includes(val) || val === state.recentDays) return;
           state.recentDays = val;
           saveUIState();
-          render();
+          filterChanged();
         });
       });
     });
@@ -3279,6 +3467,7 @@ function bindSectionEvents() {
       }
       saveUIState();
       render();
+      refreshOpenedGroups(isOpen);
     });
   });
 }
@@ -3299,10 +3488,10 @@ function renderGroup(g, scope, searching) {
   const pathsTitle = [...g.paths].join('\n');
   const pathHint = g.paths.size > 1 ? `${g.paths.size} paths` : '';
   const dots = renderDots(g.recentCount);
-  const cards = expanded ? g.items.map(renderCard).join('') : '';
+  const cards = expanded ? g.items.map(renderCard).join('') + (g.win ? feedFooter(g.win) : '') : '';
   // For looking up recently modified files: pass all paths in the group (main repo / each worktree) to the modal, defaulting to the one with the latest mtime.
   // paths are URI-encoded into the attr — escapeHtml doesn't escape ", which would truncate the JSON array inside the attr.
-  const filesCurrent = g.items.length ? g.items[0].project_path : '';
+  const filesCurrent = g.current_path || g.items[0]?.project_path || '';
   const filesPaths = sortGroupPaths([...g.paths]);
   const filesPathsAttr = encodeURIComponent(JSON.stringify(filesPaths));
   return `
@@ -3310,7 +3499,7 @@ function renderGroup(g, scope, searching) {
       <div class="group-header" data-group-toggle>
         <span class="caret">${ICONS.chevron}</span>
         <span class="group-name${g.key === NO_WORKSPACE_KEY ? ' group-name-nows' : ''}" title="${escapeHtml(pathsTitle)}">${escapeHtml(g.key)}</span>
-        <span class="group-count">${g.items.length}</span>
+        <span class="group-count">${g.count ?? g.items.length}</span>
         ${pathHint ? `<span class="group-paths" title="${escapeHtml(pathsTitle)}">${pathHint}</span>` : ''}
         ${dots}
         <span class="group-end">
@@ -3342,9 +3531,15 @@ function bindGroupEvents() {
         // upholding the "frontend scope is the source of truth" contract and avoiding stale cached values causing missed/wrong archiving.
         // One entry per conversation: archiving is the current record's state, so a superseded
         // record is never addressed separately here.
-        const toArchive = conversationItems().filter(m =>
-          !m.archived && computeScope(m) === gkScope && projectKey(m.project_path) === gkProjectKey
-        );
+        const params = feedFilters();
+        params.set('view', 'project');
+        params.set('scope', gkScope);
+        params.set('project', gkProjectKey);
+        params.set('source', 'all');
+        params.set('hide_suspected', '0');
+        let toArchive;
+        try { toArchive = (await feedIdentities(params)).map(m => findItem(m.id) || m); }
+        catch { toast('Could not load this group'); return; }
         if (toArchive.length === 0) { toast('Nothing to archive'); return; }
         // Optimistic update: snapshot first, then roll back precisely from the snapshot on failure (consistent with single-item toggleArchive, no computeScope recompute)
         const snapshot = toArchive.map(m => ({ m, scope: m.scope, archived: m.archived }));
@@ -3412,6 +3607,7 @@ function bindGroupEvents() {
       }
       saveUIState();
       render();
+      refreshOpenedGroups(isOpen);
     });
   });
 }
@@ -5498,7 +5694,7 @@ const SEARCH_RETRY_DELAY_MS = 500;
 function searchPageUrl(q, limit, cursor) {
   return '/api/search?q=' + encodeURIComponent(q) + '&limit=' + limit
     + (cursor ? '&cursor=' + encodeURIComponent(cursor) : '')
-    + (_liveSig === null ? '&include_cards=1' : '');
+    + '&include_cards=1';
 }
 
 // One page, tried twice: under heavy load a single request can fail (a dropped connection
@@ -5532,12 +5728,8 @@ async function runPagedSearch(q, isStale) {
       const limit = first ? SEARCH_FIRST_PAGE : SEARCH_NEXT_PAGE;
       const page = await fetchSearchPage(searchPageUrl(q, limit, cursor), isStale);
       if (!page || isStale()) return false;
-      // A cold dashboard can display these normal cards before fetching the whole library.
-      if (_liveSig === null && page.cards?.length) {
-        const known = new Set(state.items.map(item => item.id));
-        setItems(state.items.concat(page.cards.filter(item => !known.has(item.id))));
-      }
-      if (first && _liveSig === null) markLive();
+      mergeSearchCards(page.cards);
+      if (first) markLive();
       applySearchHits(page.hits, !first);
       cursor = page.next || null;
       first = false;
@@ -5571,38 +5763,27 @@ async function runPagedSearch(q, isStale) {
   }
 }
 
-// Refresh the session list after a search finished, without making the search wait for it.
-// The list is large and slow to fetch on a busy machine, and searching needs only the list
-// the page already holds. What a stale list can miss is a session started after it was
-// fetched: the server learns about new files from this request. So when it brings new
-// sessions, the newest page is searched once more and matches not yet shown are added.
+function mergeSearchCards(cards) {
+  if (!cards?.length) return;
+  const known = new Map(state.items.map(item => [item.id, item]));
+  for (const card of cards) known.set(card.id, card);
+  setItems([...known.values()]);
+}
+
+// Scan for recently created sessions after the first search. Sync the bounded dashboard
+// window so a search that began on an older snapshot can pick up fresh top-page hits.
 async function refreshListAfterSearch(q, isStale) {
-  let items;
+  const feed = currentFeed();
   try {
-    const res = await fetch('/api/sessions');
-    if (!res.ok) return;
-    items = await res.json();
-  } catch {
-    return;  // the live poll refreshes the list once the search is cleared
-  }
-  if (isStale()) return;
-  const sig = sessionsSignature(items);
-  if (sig === _liveSig) return;
-  const known = new Set(state.items.map(m => m.id));
-  const hasNew = items.some(m => !known.has(m.id));
-  setItems(items);
-  if (_liveSig === null) pruneCardCollapsed();
-  _liveSig = sig;
-  if (hasNew) {
-    try {
-      const page = await fetchSearchPage(searchPageUrl(q, SEARCH_FIRST_PAGE, null), isStale);
-      if (!page || isStale()) return;
-      applySearchHits((page.hits || []).filter(h => !state.searchHits[h.conversation_current_id || h.id]), true);
-    } catch {
-      // The matches already drawn stay correct; a repeat search finds the new session.
-    }
-  }
-  if (!isStale()) render();
+    if (!await readFeedWindow(feed, feed.root, false, true) || isStale()) return;
+    const page = await fetchSearchPage(searchPageUrl(q, SEARCH_FIRST_PAGE, null), isStale);
+    if (!page || isStale()) return;
+    const fresh = (page.hits || []).filter(h => !state.searchHits[h.conversation_current_id || h.id]);
+    if (!fresh.length) return;
+    mergeSearchCards(page.cards);
+    applySearchHits(fresh, true);
+    render();
+  } catch { /* Already drawn search results remain available. */ }
 }
 
 // Start a search for `q`: the list is cleared at once so the page plainly shows a search is
@@ -5611,6 +5792,7 @@ async function startSearch(q) {
   const seq = ++searchSeq;
   const isStale = () => seq !== searchSeq;
   state.searchHits = {};
+  setItems([]);
   state.searchPending = true;
   state.searchHasPage = false;
   state.searchError = null;
@@ -5619,28 +5801,36 @@ async function startSearch(q) {
   if (await runPagedSearch(q, isStale)) await refreshListAfterSearch(q, isStale);
 }
 
-async function load() {
-  $count.textContent = 'loading…';
-  const seqAtStart = searchSeq;
-  try {
-    const res = await fetch('/api/sessions');
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    setItems(await res.json());
-    _liveSig = sessionsSignature(state.items);
-    pruneCardCollapsed();  // clear fold records for sessions that no longer exist
-
-    // When restoring a persisted search term, fire a backend search once more
-    if (state.q && seqAtStart === searchSeq) {
-      const seq = ++searchSeq;
-      $searchWrap.classList.add('searching');
-      runPagedSearch(state.q, () => seq !== searchSeq);  // the list was just fetched: no refresh after
+async function load(force = false) {
+  if (state.q) {
+    const seq = searchSeq;
+    if (force === true) {
+      const feed = currentFeed();
+      try { await readFeedWindow(feed, feed.root, false, true); }
+      catch { toast('Could not refresh sessions'); }
     }
-
+    if (seq === searchSeq && state.q) return startSearch(state.q);
+    return;
+  }
+  const feed = currentFeed();
+  const seq = searchSeq;
+  if (feed.root.revision) {
+    showFeed(feed);
     render();
-    markLive();  // after the first load, the heartbeat dot enters the "alive" state
+  } else {
+    setItems([]);
+    $count.textContent = 'loading…';
+    $list.textContent = '';
+  }
+  try {
+    await syncDashboard(feed, force === true);
+    if (state.q || seq !== searchSeq || feed !== dashboardFeed) return;
+    showFeed(feed);
+    render();
+    markLive();
   } catch (err) {
-    if (seqAtStart !== searchSeq) return;
-    // C4 error state: explain + retryable + point out "the dashboard will auto-reconnect", so the user doesn't think it's fully dead
+    if (state.q || seq !== searchSeq || feed !== dashboardFeed) return;
+    if (feed.root.revision) { toast('Could not refresh sessions'); return; }
     $list.innerHTML = `<div class="empty"><div class="empty-title">Couldn't load sessions</div><div class="empty-hint">${escapeHtml(err.message)} · the dashboard will auto-reconnect</div><button class="empty-action" id="list-retry">Retry</button></div>`;
     document.getElementById('list-retry')?.addEventListener('click', load);
   }
@@ -5672,12 +5862,7 @@ $search.addEventListener('input', () => {
       state.searchError = null;
       $searchWrap.classList.remove('searching');
       state.searchHits = {};
-      if (_liveSig === null) {
-        $list.textContent = '';
-        load();
-      } else {
-        render();
-      }
+      load(true);
       return;
     }
 
@@ -5763,7 +5948,7 @@ $sourceFilterMenu.addEventListener('click', (e) => {
     state.sourceFilter = value;
     syncSourceFilterUI();
     saveUIState();
-    render();
+    filterChanged();
   }
   setSourceFilterOpen(false);
 });
@@ -5790,7 +5975,7 @@ $viewToggle.addEventListener('click', e => {
   const btn = e.target.closest('[data-view]');
   if (!btn || !VIEW_MODES.includes(btn.dataset.view)) return;
   state.viewMode = btn.dataset.view;
-  syncViewUI(); saveUIState(); render();
+  syncViewUI(); saveUIState(); filterChanged();
 });
 syncViewUI();
 
@@ -5806,7 +5991,7 @@ $hideOneshot.addEventListener('change', () => {
   state.hideOneshot = $hideOneshot.checked;
   syncSuspectedFilterUI();
   saveUIState();
-  render();
+  filterChanged();
 });
 
 // Refresh (manual full reload, always the fallback)
@@ -5814,7 +5999,7 @@ document.getElementById('refresh').addEventListener('click', (e) => {
   const b = e.currentTarget;
   b.classList.remove('spinning'); void b.offsetWidth; b.classList.add('spinning');
   b.addEventListener('animationend', () => b.classList.remove('spinning'), {once: true});
-  load();
+  load(true);
 });
 bindCollapseAllBtn();
 
@@ -5823,7 +6008,6 @@ bindCollapseAllBtn();
 // So: (1) only ask when the dashboard is visible; (2) if the fingerprint is unchanged, don't move a single line (silent, zero flicker);
 //    (3) recent interaction → 3s, idle for a long time → back off to 20s; (4) on tab refocus, pull immediately;
 //    (5) don't auto-overwrite while in search mode / a write is in flight.
-let _liveSig = null;            // last data fingerprint; skip render if unchanged
 let _liveTimer = null;
 let _livePolling = false;       // reentrancy lock: visibilitychange and the timer may fire concurrently
 let _lastInteractionAt = 0;     // timestamp of the most recent user interaction (ms)
@@ -5831,20 +6015,6 @@ let _lastInteractionAt = 0;     // timestamp of the most recent user interaction
 const LIVE_FAST_MS = 3000;      // active: recent interaction or a change was just detected
 const LIVE_SLOW_MS = 20000;     // idle: no interaction for a long time
 const LIVE_ACTIVE_WINDOW_MS = 60000;  // how long after an interaction still counts as "active"
-
-// Cheap fingerprint: only include fields that affect display and are backend-authoritative (scope is a frontend-derived value, not in the fingerprint).
-// Local metadata doesn't change the transcript mtime, so include it explicitly.
-function sessionsSignature(items) {
-  let s = items.length + '|';
-  for (const m of items) {
-    s += m.id + ':' + m.mtime + ':' + activityTime(m) + ':' + (m.starred ? 1 : 0) + ':' + (m.archived ? 1 : 0)
-      + ':' + (m.human_confirmed ? 1 : 0) + ':' + (m.title_override || '')
-      + ':' + (m.note || '') + ':' + JSON.stringify(m.older_notes || [])
-      + ':' + (m.branch_parent_id || '') + ':' + !!m.branch_children
-      + ':' + conversationCurrentId(m) + ':' + JSON.stringify(conversationRecords(m)) + ',';
-  }
-  return s;
-}
 
 function liveInterval() {
   const active = (Date.now() - _lastInteractionAt) < LIVE_ACTIVE_WINDOW_MS;
@@ -5898,21 +6068,19 @@ async function livePoll() {
   if (skip) { scheduleLive(); return; }
   _livePolling = true;
   try {
-    const res = await fetch('/api/sessions');
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const items = await res.json();
-    markLive();  // B1 data pulled = dashboard is alive, refresh "last checked"
-    const sig = sessionsSignature(items);
-    if (sig !== _liveSig) {
-      // B2 compute the ids that are new/advanced (old mtime vs new), and after render flash only these
-      const prev = new Map(state.items.map(m => [m.id, activityTime(m)]));
-      const changedIds = items.filter(m => !prev.has(m.id) || activityTime(m) > prev.get(m.id)).map(m => m.id);
-      _liveSig = sig;
-      setItems(items);
-      _lastInteractionAt = Date.now();  // a real change → enter active cadence, ask more frequently next round
-      render();
-      flashLiveCards(changedIds);
-      beatLive();
+    const feed = currentFeed();
+    const previously = new Map(state.items.map(m => [m.id, activityTime(m)]));
+    const changed = await syncDashboard(feed);
+    if (!state.q && feed === dashboardFeed && !_inflightMutations) {
+      markLive();
+      if (changed) {
+        showFeed(feed);
+        const advanced = state.items.filter(m => !previously.has(m.id) || activityTime(m) > previously.get(m.id));
+        _lastInteractionAt = Date.now();
+        render();
+        flashLiveCards(advanced.map(m => m.id));
+        beatLive();
+      }
     }
   } catch {
     // Network jitter / service restart: ignore, retry next round

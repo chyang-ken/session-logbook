@@ -56,10 +56,8 @@ class ConversationIdentityFrontendStaticTests(unittest.TestCase):
             assignments, ["state.items = Array.isArray(items) ? items : [];"],
             "state.items must only be replaced inside setItems()",
         )
-        # Startup, search result cards, post-search refresh and live polling all
-        # go through the indexing setter. Count its definition as well.
-        self.assertEqual(html.count("setItems("), 5)
-        self.assertIn("setItems(await res.json());", html)
+        self.assertIn("setItems([...cards.values()]);", html)  # Dashboard feed window.
+        self.assertIn("setItems([...known.values()]);", html)  # Search result cards.
 
     def test_the_list_shows_one_entry_per_conversation(self):
         html = _index_html()

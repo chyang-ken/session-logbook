@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const html = fs.readFileSync(require('node:path').join(__dirname, '../index.html'), 'utf8');
 const from = html.indexOf('function applySearchHits(hits');
-const to = html.indexOf('async function load()', from);
+const to = html.indexOf('async function load(', from);
 assert.ok(from !== -1 && to !== -1, 'paged search section not found');
 
 const pages = [];
@@ -29,9 +29,15 @@ const context = vm.createContext({
   setTimeout: (fn) => setImmediate(fn),
   sessionsSignature: items => items.map(m => m.id).join(','),
   setItems(items) { context.state.items = items; },
-  _liveSig: 'a',
+  markLive() {}, URLSearchParams, watchFeedFooters() {},
 });
-vm.runInContext(html.slice(from, to), context);
+const feedCode = html.slice(html.indexOf('// ---------- Paged dashboard feed ----------'),
+                            html.indexOf('function displayedItems()'));
+vm.runInContext(feedCode + html.slice(from, to), context);
+Object.assign(context.state, {viewMode: 'timeline', sourceFilter: 'all', recentDays: 7, hideOneshot: true});
+const feedPage = (cards, revision = 'a', total = cards.length) => ({cards, revision, total, source_total: total,
+  next: null, hidden_suspected: 0});
+
 
 (async () => {
   // Five pages, each with hits: the list is drawn for the first page and the last only.
@@ -98,7 +104,8 @@ vm.runInContext(html.slice(from, to), context);
   context.fetch = async url => {
     if (shownAtFirstRequest === null) shownAtFirstRequest = Object.keys(context.state.searchHits).length;
     urls.push(url);
-    if (url.startsWith('/api/sessions')) return {ok: true, json: async () => [{id: 'a'}, {id: 'b'}]};
+    if (url.startsWith('/api/session-feed?')) return {ok: true, json: async () => feedPage(
+      url.includes('since=') ? [] : [{id: 'a'}, {id: 'b'}], 'a', 2)};
     return {ok: true, json: async () => (urls.length === 1
       ? {hits: [hit('a')], next: null}
       : {hits: [hit('a'), hit('b')], next: null})};
@@ -109,13 +116,13 @@ vm.runInContext(html.slice(from, to), context);
   assert.ok(urls[0].startsWith('/api/search?'), urls.join('\n'));
   // Then the list refresh found a new session, so the newest page ran again and only the
   // new match was added (no duplicate snippet for "a").
-  assert.ok(urls[1].startsWith('/api/sessions'), urls.join('\n'));
+  assert.ok(urls[1].startsWith('/api/session-feed?'), urls.join('\n'));
   assert.ok(urls[2].startsWith('/api/search?'), urls.join('\n'));
   assert.deepEqual(Object.keys(context.state.searchHits).sort(), ['a', 'b']);
   assert.equal(context.state.searchHits.a.length, 1);
 
   // With no new session the refresh adds no request and no redraw.
-  urls.length = 0; context._liveSig = 'a,b'; context.state.items = [{id: 'a'}, {id: 'b'}];
+  urls.length = 0; context.state.items = [{id: 'a'}, {id: 'b'}];
   renders = 0;
   await vm.runInContext('startSearch("x")', context);
   assert.equal(urls.length, 2, urls.join('\n'));
@@ -123,7 +130,7 @@ vm.runInContext(html.slice(from, to), context);
 
   // On a fresh URL, the shipped boot path starts the query before fetching the library.
   // The first card must already resolve in the item index while the full list is held.
-  context._liveSig = null;
+  vm.runInContext('dashboardFeed = null', context);
   context.state.items = [];
   context.markLive = () => {};
   context.pruneCardCollapsed = () => {};
@@ -133,7 +140,7 @@ vm.runInContext(html.slice(from, to), context);
   const fullList = new Promise(resolve => { releaseFullList = resolve; });
   context.fetch = async url => {
     calls.push(url);
-    if (url === '/api/sessions') return fullList;
+    if (url.startsWith('/api/session-feed?')) return fullList;
     return {ok: true, json: async () => ({hits: [hit('s')], cards: [{id: 's'}], next: null})};
   };
   const boot = html.slice(html.indexOf('// Initial load —'), html.indexOf('// ---------- Note modal'));
@@ -142,22 +149,23 @@ vm.runInContext(html.slice(from, to), context);
   vm.runInContext(boot, context);
   await new Promise(resolve => setImmediate(resolve));
   assert.match(calls[0], /^\/api\/search\?q=fresh&limit=20&include_cards=1$/);
-  assert.deepEqual(calls.slice(1), ['/api/sessions']);
+  assert.equal(calls.length, 2);
+  assert.ok(calls[1].startsWith('/api/session-feed?'));
   assert.equal(context.state.items[0].id, 's');
   assert.ok(context.$list.cards, 'a usable match is drawn before the full list resolves');
-  releaseFullList({ok: true, json: async () => [{id: 's'}]});
+  releaseFullList({ok: true, json: async () => feedPage([{id: 's'}])});
   await new Promise(resolve => setImmediate(resolve));
 
   // Clearing a cold query while its first page is pending starts the normal list and
   // invalidates the late page. A partial set of cards must never stand in for that list.
-  context._liveSig = null;
+  vm.runInContext('dashboardFeed = null', context);
   context.state.q = 'old';
   context.state.sectionClosed = new Set();
   context.state.items = [{id: 'earlier-partial'}];
   let releaseOldPage, onInput;
   const oldPage = new Promise(resolve => { releaseOldPage = resolve; });
-  context.fetch = async url => url === '/api/sessions'
-    ? {ok: true, json: async () => [{id: 'full'}]}
+  context.fetch = async url => url.startsWith('/api/session-feed?')
+    ? {ok: true, json: async () => feedPage([{id: 'full'}])}
     : oldPage;
   context.$search = {value: '', addEventListener(name, fn) { onInput = fn; }};
   context.$searchClear = {addEventListener() {}};
@@ -169,10 +177,10 @@ vm.runInContext(html.slice(from, to), context);
   await new Promise(resolve => setImmediate(resolve));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(context.state.q, '');
-  assert.deepEqual(context.state.items.map(item => item.id), ['full']);
+  assert.deepEqual(Array.from(context.state.items, item => item.id), ['full']);
   releaseOldPage({ok: true, json: async () => ({cards: [{id: 'stale'}], hits: [hit('stale')], next: null})});
   await oldSearch;
-  assert.deepEqual(context.state.items.map(item => item.id), ['full']);
+  assert.deepEqual(Array.from(context.state.items, item => item.id), ['full']);
   assert.equal(Object.keys(context.state.searchHits).length, 0);
 
   console.log('search paging frontend: all assertions passed');
