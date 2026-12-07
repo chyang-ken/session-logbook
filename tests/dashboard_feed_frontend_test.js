@@ -55,6 +55,40 @@ const group = key => ({dataset: {groupKey: key},
   context.showFeed(feed);
   assert.deepEqual(ids(), ['replacement']);
 
+  // Two manual refreshes overlap a pending poll. The follow-up owns the window until
+  // it finishes, reads from the poll's new revision and is shared by concurrent callers.
+  let finishPoll, finishForced;
+  const beforeOverlap = calls.length;
+  queue.push(new Promise(resolve => {finishPoll = resolve;}),
+             new Promise(resolve => {finishForced = resolve;}));
+  const poll = context.readFeedWindow(feed, feed.root);
+  const force1 = context.readFeedWindow(feed, feed.root, false, true);
+  const force2 = context.readFeedWindow(feed, feed.root, false, true);
+  assert.equal(calls.length, beforeOverlap + 1);
+  assert.equal(force1, force2);
+  finishPoll(page([], 'after-poll', {next:'fresh'}));
+  await poll;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(calls.length, beforeOverlap + 2);
+  assert.equal(calls.at(-1).get('refresh'), '1');
+  assert.equal(calls.at(-1).get('since'), 'after-poll');
+  assert.equal(context.readFeedWindow(feed, feed.root), force1, 'previous cleanup must not unlock the follow-up');
+  finishForced(page(['forced'], 'after-forced', {next:'fresh'}));
+  assert.deepEqual(await Promise.all([force1, force2]), [true, true]);
+  assert.equal(feed.root.busy, null);
+  assert.equal(feed.root.revision, 'after-forced');
+
+  // A failed ordinary poll cannot swallow a manual refresh queued behind it.
+  let failPoll;
+  queue.push(new Promise((resolve, reject) => {failPoll = reject;}), page([], 'recovered'));
+  const failed = context.readFeedWindow(feed, feed.root);
+  const recovered = context.readFeedWindow(feed, feed.root, false, true);
+  failPoll(new Error('temporary network failure'));
+  await assert.rejects(failed, /temporary network failure/);
+  await recovered;
+  assert.equal(feed.root.error, null);
+  assert.equal(feed.root.revision, 'recovered');
+
   // A late reply for an old source never populates the new filter.
   let resolve;
   queue.push(new Promise(r => {resolve=r;}));

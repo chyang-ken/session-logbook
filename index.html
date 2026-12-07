@@ -2933,7 +2933,7 @@ function feedFilters() {
 }
 
 function feedWindow() {
-  return {cards: new Map(), revision: null, next: null, busy: null, error: null};
+  return {cards: new Map(), revision: null, next: null, busy: null, forced: false, error: null};
 }
 
 function currentFeed() {
@@ -2961,9 +2961,28 @@ function showFeed(feed) {
 
 // A window owns both its continuation cursor and its revision. Serialize reads of that
 // window so a slow older page can never undo a newer removal or reopen a closed filter.
-async function readFeedWindow(feed, win, more = false, force = false) {
-  if (win.busy && !force) return win.busy;
-  if (win.busy) await win.busy;
+function readFeedWindow(feed, win, more = false, force = false) {
+  if (win.busy && (!force || win.forced)) return win.busy;
+  const read = () => fetchFeedWindow(feed, win, more, force);
+  // Reserve the follow-up before waiting. Two manual refreshes behind the same poll
+  // share one fresh request, even if the earlier poll fails.
+  const request = win.busy ? win.busy.then(read, read) : read();
+  const complete = request.catch(error => {
+    win.error = error;
+    throw error;
+  }).finally(() => {
+    if (win.busy === complete) {
+      win.busy = null;
+      win.forced = false;
+    }
+  });
+  win.busy = complete;
+  win.forced = force;
+  return complete;
+}
+
+async function fetchFeedWindow(feed, win, more, force) {
+  if (feed !== dashboardFeed) return false;
   if (more && !win.next) return false;
   const params = new URLSearchParams(feed.key);
   const directory = win === feed.root && params.get('view') === 'project';
@@ -2975,37 +2994,32 @@ async function readFeedWindow(feed, win, more = false, force = false) {
     params.set('since', win.revision);
     params.set('loaded', String(directory ? 0 : Math.max(win.cards.size, FEED_PAGE_SIZE)));
   }
-  win.busy = (async () => {
-    const res = await fetch('/api/session-feed?' + params);
-    if (!res.ok) throw new Error('HTTP ' + res.status);
-    const page = await res.json();
-    if (feed !== dashboardFeed) return false;
-    let changed = !win.revision || page.reset || !!win.next !== !!page.next
-      || page.cards.length > 0 || !!page.removed?.length;
-    if (page.reset || !win.revision) win.cards.clear();
-    for (const id of page.removed || []) win.cards.delete(id);
-    for (const card of page.cards) win.cards.set(card.id, card);
-    win.revision = page.revision;
-    win.next = page.next;
-    win.error = null;
-    if (win === feed.root) {
-      changed ||= feed.total !== page.total || feed.sourceTotal !== page.source_total
-        || feed.hidden !== page.hidden_suspected;
-      feed.total = page.total;
-      feed.sourceTotal = page.source_total;
-      feed.hidden = page.hidden_suspected;
-      if (Array.isArray(page.groups) && JSON.stringify(feed.groups) !== JSON.stringify(page.groups)) {
-        changed = true;
-        feed.groups = page.groups;
-        const keys = new Set(feed.groups.map(g => JSON.stringify([g.scope, g.key])));
-        for (const key of feed.windows.keys()) if (!keys.has(key)) feed.windows.delete(key);
-      }
+  const res = await fetch('/api/session-feed?' + params);
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  const page = await res.json();
+  if (feed !== dashboardFeed) return false;
+  let changed = !win.revision || page.reset || !!win.next !== !!page.next
+    || page.cards.length > 0 || !!page.removed?.length;
+  if (page.reset || !win.revision) win.cards.clear();
+  for (const id of page.removed || []) win.cards.delete(id);
+  for (const card of page.cards) win.cards.set(card.id, card);
+  win.revision = page.revision;
+  win.next = page.next;
+  win.error = null;
+  if (win === feed.root) {
+    changed ||= feed.total !== page.total || feed.sourceTotal !== page.source_total
+      || feed.hidden !== page.hidden_suspected;
+    feed.total = page.total;
+    feed.sourceTotal = page.source_total;
+    feed.hidden = page.hidden_suspected;
+    if (Array.isArray(page.groups) && JSON.stringify(feed.groups) !== JSON.stringify(page.groups)) {
+      changed = true;
+      feed.groups = page.groups;
+      const keys = new Set(feed.groups.map(g => JSON.stringify([g.scope, g.key])));
+      for (const key of feed.windows.keys()) if (!keys.has(key)) feed.windows.delete(key);
     }
-    return changed;
-  })();
-  try { return await win.busy; }
-  catch (e) { win.error = e; throw e; }
-  finally { win.busy = null; }
+  }
+  return changed;
 }
 
 function visibleGroupWindows(feed) {
