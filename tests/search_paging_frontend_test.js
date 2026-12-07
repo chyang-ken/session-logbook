@@ -121,5 +121,59 @@ vm.runInContext(html.slice(from, to), context);
   assert.equal(urls.length, 2, urls.join('\n'));
   assert.equal(renders, 2, 'one clear, one result draw');
 
+  // On a fresh URL, the shipped boot path starts the query before fetching the library.
+  // The first card must already resolve in the item index while the full list is held.
+  context._liveSig = null;
+  context.state.items = [];
+  context.markLive = () => {};
+  context.pruneCardCollapsed = () => {};
+  context.state.q = 'fresh';
+  const calls = [];
+  let releaseFullList;
+  const fullList = new Promise(resolve => { releaseFullList = resolve; });
+  context.fetch = async url => {
+    calls.push(url);
+    if (url === '/api/sessions') return fullList;
+    return {ok: true, json: async () => ({hits: [hit('s')], cards: [{id: 's'}], next: null})};
+  };
+  const boot = html.slice(html.indexOf('// Initial load —'), html.indexOf('// ---------- Note modal'));
+  Object.assign(context, {applyColLeftPct() {}, URLSearchParams, location: {search: '?q=fresh'},
+                          scheduleLive() {}});
+  vm.runInContext(boot, context);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.match(calls[0], /^\/api\/search\?q=fresh&limit=20&include_cards=1$/);
+  assert.deepEqual(calls.slice(1), ['/api/sessions']);
+  assert.equal(context.state.items[0].id, 's');
+  assert.ok(context.$list.cards, 'a usable match is drawn before the full list resolves');
+  releaseFullList({ok: true, json: async () => [{id: 's'}]});
+  await new Promise(resolve => setImmediate(resolve));
+
+  // Clearing a cold query while its first page is pending starts the normal list and
+  // invalidates the late page. A partial set of cards must never stand in for that list.
+  context._liveSig = null;
+  context.state.q = 'old';
+  context.state.sectionClosed = new Set();
+  context.state.items = [{id: 'earlier-partial'}];
+  let releaseOldPage, onInput;
+  const oldPage = new Promise(resolve => { releaseOldPage = resolve; });
+  context.fetch = async url => url === '/api/sessions'
+    ? {ok: true, json: async () => [{id: 'full'}]}
+    : oldPage;
+  context.$search = {value: '', addEventListener(name, fn) { onInput = fn; }};
+  context.$searchClear = {addEventListener() {}};
+  context.clearTimeout = () => {};
+  context.saveUIState = () => {};
+  vm.runInContext(html.slice(to, html.indexOf('// Both URL and saved queries')), context);
+  const oldSearch = vm.runInContext('startSearch("old")', context);
+  onInput();
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(context.state.q, '');
+  assert.deepEqual(context.state.items.map(item => item.id), ['full']);
+  releaseOldPage({ok: true, json: async () => ({cards: [{id: 'stale'}], hits: [hit('stale')], next: null})});
+  await oldSearch;
+  assert.deepEqual(context.state.items.map(item => item.id), ['full']);
+  assert.equal(Object.keys(context.state.searchHits).length, 0);
+
   console.log('search paging frontend: all assertions passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

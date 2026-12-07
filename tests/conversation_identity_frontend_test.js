@@ -245,6 +245,25 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
       assert.deepEqual(rows.filter(r => r.current).map(r => r.key), [current]);
     }
   `);
+  vm.runInContext(section('function renderCard(', 'function renderMsg('), context);
+  run(`
+    const ICONS = {}, renderMsg = () => '', projectKey = () => '',
+          stripWorktree = () => '', escapeHtml = String, activityISO = () => '', relTime = () => '';
+    const child = {id:'child-card', display_title:'Example branch', scope:'recent',
+                   branch_parent_id:'parent-conversation', forked_from_record_id:'parent-record'};
+    for (const collapsed of [true, false]) {
+      setCardCollapsed(child, collapsed);
+      const card = renderCard(child);
+      assert.equal(/class="card [^"]*collapsed/.test(card), collapsed);
+      assert.match(card, /<div class="card-lineage"><button[^>]*data-act="branches"/);
+      assert.ok(card.includes('Branch tree</button><span data-act="lineage">Forked from'));
+      const quoted = renderCard({id:'child', branch_parent_id:'Parent "Draft"'});
+      assert.ok(quoted.includes('title="Parent &quot;Draft&quot;"'));
+      assert.ok(card.includes('/?session=parent-record'));
+    }
+    assert.ok(renderCard({id:'parent', branch_children:true}).includes('data-act="branches"'));
+    assert.ok(!renderCard({id:'unrelated'}).includes('data-act="branches"'));
+  `);
   const jump = vm.createContext({assert});
   vm.runInContext(section('function jumpToFork(', 'function closeConversation('), jump);
   vm.runInContext(`

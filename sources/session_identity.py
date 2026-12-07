@@ -116,6 +116,7 @@ def conversation_identity(items, memberships=(), compaction_links=()):
             item['forked_from_record_id'] = item.get('copied_from_record_id') or head
 
     predecessor, successors, desktop_label, provenance = {}, {}, {}, {}
+    desktop_user_forks = set()
 
     def link(child, parent, relation):
         if child in predecessor or successors.get(parent) or child == parent:
@@ -159,6 +160,8 @@ def conversation_identity(items, memberships=(), compaction_links=()):
             continue
         for record_id in present:
             desktop_label[record_id] = conversation_id
+        if membership.get('explicit_user_fork'):
+            desktop_user_forks.add(conversation_id)
         provenance[conversation_id] = {
             key: membership[key] for key in
             ('forked_from_conversation_id', 'spawned_from_conversation_id')
@@ -230,11 +233,11 @@ def conversation_identity(items, memberships=(), compaction_links=()):
                                conversation_current_id=chain[-1],
                                conversation_records=[dict(r) for r in records],
                                **provenance.get(conversation_id, {}))
-    _annotate_branches(result)
+    _annotate_branches(result, desktop_user_forks)
     return result
 
 
-def _annotate_branches(items):
+def _annotate_branches(items, desktop_user_forks):
     """Only a confirmed user fork joins two conversations in the branch tree."""
     records = {item['id']: item for item in items if item.get('id')}
     pi_paths = {item['jsonl_path']: item['id'] for item in items
@@ -244,7 +247,7 @@ def _annotate_branches(items):
     edges = {}
     for cid, m in current.items():
         members = [records[r['id']] for r in m['conversation_records']]
-        if any(r.get('spawned_from_conversation_id') for r in members):
+        if cid not in desktop_user_forks and any(r.get('spawned_from_conversation_id') for r in members):
             continue
         parents = {}
         for r in members:
