@@ -56,6 +56,9 @@ The nine below were written over two days by parallel branches and are best read
 
 ### Retrieval, sources and scope
 
+- [Incremental Claude list scans](2026-12-07-incremental-claude-list-scan.md) retain
+  complete-line facts and bound transcript reads on ordinary appends to large sessions.
+
 - [`2026-11-30-handoff-version.md`](2026-11-30-handoff-version.md) — a session handed to a
   reader without the Agent CLI is fitted to that reader's budget without a model (recent turns
   verbatim, earlier turns condensed, every cut named); the export menu is organised by reader.

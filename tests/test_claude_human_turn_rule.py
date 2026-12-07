@@ -80,6 +80,20 @@ class HumanTurnRuleTests(unittest.TestCase):
     def turns(self, path):
         return server.extract_conversation(path)['turns']
 
+    def test_fork_start_skips_copied_turns_compaction_and_harness_records(self):
+        parent = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+        rows = [user('Inherited request', 1, sessionId=parent),
+                user('A harness note', 2, isMeta=True, parentUuid='u1'),
+                user('A summary', 3, isCompactSummary=True, parentUuid='u2'),
+                user('First branch request', 4, parentUuid='u3')]
+        path = self.write(rows)
+        conv = server.extract_conversation(path)
+        self.assertEqual(conv['fork_user_index'], 1)
+        users = [t['text'] for t in conv['turns'] if t['type'] == 'user']
+        self.assertEqual(users[conv['fork_user_index']], 'First branch request')
+        rows[0].pop('sessionId')
+        self.assertIsNone(server.extract_conversation(self.write(rows))['fork_user_index'])
+
     def kinds(self, path):
         return [t['type'] for t in self.turns(path)]
 

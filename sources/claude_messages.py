@@ -92,7 +92,7 @@ def parse(records):
     user_turn = 0
 
     for line, row in records:
-        entry = {'line': line, 'timestamp': row.get('timestamp') or '',
+        entry = {'line': line, 'timestamp': row.get('timestamp') or '', 'session_id': row.get('sessionId'),
                  'is_meta': bool(row.get('isMeta')), 'sidechain': bool(row.get('isSidechain')),
                  'kind': 'ignored'}
         entries.append(entry)

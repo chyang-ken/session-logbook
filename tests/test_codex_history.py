@@ -472,6 +472,63 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(text)['forked_from']['session_id'], PARENT)
 
+    def test_branch_jump_uses_the_first_owned_human_turn_across_pages(self):
+        parent = self.segment('p', [msg('Shared input'), msg('A later parent-only question')], sid=PARENT)
+        boundary = msg('Synthetic system boundary')
+        boundary['payload']['internal_chat_message_metadata_passthrough'] = {'content_item_kinds': ['skills.selected_skill_instructions']}
+        child = self.segment('c', [boundary, msg('New question')], base=(parent, 2), fork=True)
+        later = self.segment('z', [msg('Latest question')], base=(child, 3), alias=ALIAS)
+        data = codex.extract_conversation(later)
+        users = [t['text'] for t in data['turns'] if t['type'] == 'user']
+        self.assertEqual(users, ['Shared input', 'New question', 'Latest question'])
+        self.assertEqual(data['fork_user_index'], 1)
+        self.assertEqual(server.branch_summary(data)['shared'], 'Shared input')
+        self.assertEqual(server.branch_summary(data)['first'], 'New question')
+        self.assertEqual(server.branch_summary(data)['latest'], 'Latest question')
+        cards = server._dedup_by_id([codex.extract_metadata(p) for p in (parent, child, later)])
+        child_card = next(c for c in cards if c['id'] == SID)
+        self.assertEqual(child_card['codex_fork']['session_id'], PARENT)
+
+    def test_unrecognized_user_metadata_preserves_reader_text_and_withholds_targets(self):
+        parent = self.segment('p', [msg('Earlier words')], sid=PARENT)
+        for n, kinds in enumerate((['future.kind'], ['user.text', 'user.image'])):
+            message = msg('New-format words')
+            message['payload']['internal_chat_message_metadata_passthrough'] = {'content_item_kinds': kinds}
+            child = self.segment('c' + str(n), [message], base=(parent, 2), fork=True)
+            data = codex.extract_conversation(child)
+            self.assertEqual(data['turns'][-1]['text'], 'New-format words')
+            self.assertEqual(data['turns'][-1]['type'], 'user')
+            self.assertIsNone(data['fork_user_index'])
+            self.assertFalse(server.branch_summary(data)['latest_verified'])
+            self.assertEqual(server.branch_summary(data)['latest'], '')
+            child.unlink()
+
+    def test_image_only_input_is_a_branch_target_and_a_latest_user_message(self):
+        parent = self.segment('p', [msg('Inherited words')], sid=PARENT)
+        image = msg('')
+        image['payload']['content'] = [{'type': 'input_image', 'image_url': 'synthetic'}]
+        child = self.segment('c', [image], base=(parent, 2), fork=True)
+        conv = codex.extract_conversation(child)
+        users = [t['text'] for t in conv['turns'] if t['type'] == 'user']
+        self.assertEqual(users, ['Inherited words', '[image]'])
+        self.assertEqual(conv['fork_user_index'], 1)
+
+    def test_native_side_boundary_can_prove_child_start_with_inaccessible_parent(self):
+        parent = self.segment('p', [msg('Shared input')], sid=PARENT)
+        boundary = msg('Side conversation boundary.\nSynthetic reference only.')
+        boundary['payload']['internal_chat_message_metadata_passthrough'] = {
+            'content_item_kinds': ['unknown'], 'turn_id': 'auto-compact-1'}
+        path = self.segment('c', [boundary, msg('Branch question')], base=(parent, 2), fork=True)
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        rows[0]['payload']['history_base']['thread_id'] = ALIAS
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        conv = codex.extract_conversation(path)
+        self.assertFalse(conv['context_complete'])
+        self.assertEqual(conv['fork_user_index'], 0)
+        rows[1]['payload']['internal_chat_message_metadata_passthrough']['turn_id'] = 'human'
+        path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        self.assertIsNone(codex.extract_conversation(path)['fork_user_index'])
+
     def test_page_rollover_and_subagent_are_never_reported_as_user_forks(self):
         """forked_from_id is overloaded: most occurrences are sub-agents, not user branches."""
         first = self.segment('page1', [msg('First page')])
@@ -573,6 +630,7 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual([i['reason'] for i in history['issues']], ['missing_history_base'])
         self.assertIsNone(history['spawned_from'])
         self.assertEqual(history['forked_from'], {'session_id': SID, 'ordinal_exclusive': None})
+        self.assertIsNone(codex.extract_conversation(fork)['fork_user_index'])
 
     def test_unlinked_same_id_page_is_placed_by_record_time_rather_than_dropped(self):
         """A restart after an aborted turn writes a same-id page with no history_base link."""

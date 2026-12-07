@@ -25,6 +25,19 @@ def _write_jsonl(path: Path, rows: list[dict]) -> Path:
 
 
 class SessionLogbookCliTests(unittest.TestCase):
+    def test_open_search_passes_clipboard_verbatim_to_the_local_dashboard(self):
+        from urllib.parse import parse_qs, urlparse
+        for query in ('a & b+#/\nquoted "value"', ''):
+            with mock.patch.object(cli.sys, 'platform', 'darwin'), \
+                 mock.patch.object(cli.subprocess, 'run', return_value=mock.Mock(
+                     stdout=query.encode('utf-8'), returncode=0)) as paste, \
+                 mock.patch.object(cli.webbrowser, 'open', return_value=True) as launch:
+                self.assertEqual(cli.main(['open-search', '--port', '40001']), 0)
+                paste.assert_called_once_with(['pbpaste', '-Prefer', 'txt'], capture_output=True)
+                url = urlparse(launch.call_args.args[0])
+                self.assertEqual((url.hostname, url.port, url.path), ('127.0.0.1', 40001, '/'))
+                self.assertEqual(parse_qs(url.query, keep_blank_values=True), {'q': [query]})
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         root = Path(self.tmp.name)

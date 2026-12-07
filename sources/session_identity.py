@@ -113,7 +113,7 @@ def conversation_identity(items, memberships=(), compaction_links=()):
     for item in result:
         head = item.get('head_session_id')
         if item.get('source', 'claude') == 'claude' and head and head != item.get('id'):
-            item['forked_from_record_id'] = head
+            item['forked_from_record_id'] = item.get('copied_from_record_id') or head
 
     predecessor, successors, desktop_label, provenance = {}, {}, {}, {}
 
@@ -230,7 +230,63 @@ def conversation_identity(items, memberships=(), compaction_links=()):
                                conversation_current_id=chain[-1],
                                conversation_records=[dict(r) for r in records],
                                **provenance.get(conversation_id, {}))
+    _annotate_branches(result)
     return result
+
+
+def _annotate_branches(items):
+    """Only a confirmed user fork joins two conversations in the branch tree."""
+    records = {item['id']: item for item in items if item.get('id')}
+    pi_paths = {item['jsonl_path']: item['id'] for item in items
+                if item.get('source') == 'pi' and item.get('jsonl_path')}
+    current = {m['conversation_id']: m for m in records.values()
+               if m['conversation_current_id'] == m['id']}
+    edges = {}
+    for cid, m in current.items():
+        members = [records[r['id']] for r in m['conversation_records']]
+        if any(r.get('spawned_from_conversation_id') for r in members):
+            continue
+        parents = {}
+        for r in members:
+            parent_path = r.get('pi_parent_path')
+            if r.get('source') == 'pi' and isinstance(parent_path, str):
+                parent = pi_paths.get(str(Path(r['jsonl_path']).parent / parent_path))
+            else:
+                # Desktop records the parent conversation directly, even when
+                # the copied transcript starts with a grandparent's old turns.
+                parent = (r.get('forked_from_conversation_id') or r.get('forked_from_record_id')
+                          or (r.get('codex_fork') or {}).get('session_id'))
+            if not parent:
+                continue
+            owner = current.get(parent) or records.get(parent)
+            if owner and owner.get('source', 'claude') != r.get('source', 'claude'):
+                continue
+            parent = owner['conversation_id'] if owner else parent
+            if parent != cid:
+                parents.setdefault(parent, r['id'])
+        if len(parents) == 1:
+            edges[cid] = next(iter(parents.items()))
+    # Corrupt cycles cannot form a tree. Drop their claims instead of picking a root.
+    checked, cyclic = set(), set()
+    for child in edges:
+        path = {}
+        node = child
+        while node in edges and node not in checked:
+            if node in path:
+                cyclic.update(list(path)[path[node]:])
+                break
+            path[node] = len(path)
+            node = edges[node][0]
+        checked.update(path)
+    for child in cyclic:
+        del edges[child]
+    children = {p for p, _ in edges.values()}
+    for r in records.values():
+        cid = r['conversation_id']
+        if cid in edges:
+            r['branch_parent_id'], r['branch_record_id'] = edges[cid]
+        if cid in children:
+            r['branch_children'] = True
 
 
 def merge_conversation_state(record_ids, current_id, state):

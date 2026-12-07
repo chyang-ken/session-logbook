@@ -35,6 +35,10 @@ python3 server.py          # → http://127.0.0.1:47821
 
 Open <http://127.0.0.1:47821>. The first scan takes 10–30s depending on how many sessions you have; after that it only re-reads files whose `mtime` changed.
 
+A card's **Branch tree** opens its family of recorded user forks. Each entry shows the session title and latest user message. Select a branch or choose **Branch start** in the reader to highlight its first verified user message. When source records cannot establish that message, the reader explains the missing evidence.
+
+Run `python3 session_logbook_cli.py open-search` to open the dashboard with clipboard text already searched. An empty clipboard focuses the search field. A shortcut can invoke the same command, and `--port` selects a dashboard on a custom local port. The equivalent browser route is `/?q=<URL-encoded text>`.
+
 That's it. There is no build step, no `pip install`, and no browser-side CDN fetch — editing `index.html` and refreshing the browser is the entire dev loop.
 
 ## Devin Local
