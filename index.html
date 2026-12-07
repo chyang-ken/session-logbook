@@ -3557,7 +3557,7 @@ function renderCard(m) {
     : '';
   const forkedFrom = m.forked_from_record_id || m.forked_from_conversation_id || m.branch_parent_id || '';
   const parentLink = forkedFrom
-    ? `<span data-act="lineage">Forked from <a href="/?session=${encodeURIComponent(forkedFrom)}" target="_blank" rel="noopener" title="${escapeHtml(forkedFrom)}">${escapeHtml(shortId(forkedFrom))}</a></span>`
+    ? `<span data-act="lineage">Forked from <a href="/?session=${encodeURIComponent(forkedFrom)}" target="_blank" rel="noopener" title="${escapeHtml(forkedFrom).replace(/"/g, '&quot;')}">${escapeHtml(shortId(forkedFrom))}</a></span>`
     : '';
   const treeButton = m.branch_parent_id || m.branch_children
     ? `<button class="card-branch-btn" data-act="branches"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="6" r="2.5"/><path d="M6 9v6m0 0c7 0 12-1 12-6"/></svg>Branch tree</button>`
