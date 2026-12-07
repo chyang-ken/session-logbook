@@ -233,7 +233,7 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
   run(`assert.deepEqual(posted, [], 'cancelling must not write');
        assert.deepEqual(toasts, []);`);
 
-  vm.runInContext(section('function branchRows(', 'function openBranchTree('), context);
+  vm.runInContext(section('function branchRows(', 'async function openBranchTree('), context);
   run(`
     setItems([{id:'root', branch_children:true}, {id:'left', branch_parent_id:'root'},
               {id:'right', branch_parent_id:'root'}, {id:'leaf', branch_parent_id:'left'},
@@ -245,6 +245,37 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
       assert.deepEqual(rows.filter(r => r.current).map(r => r.key), [current]);
     }
   `);
+  run(`
+    // A paginated/search list may contain none of the family's ancestors.
+    const branchCards = [{id:'sibling', branch_parent_id:'lost'}, {id:'middle', branch_parent_id:'lost'},
+                         {id:'physical-child', conversation_id:'child', branch_parent_id:'middle'}];
+    const family = branchRows('child', branchCards), familyMap = new Map(family.map(r => [r.key,r]));
+    assert.deepEqual(branchPath(familyMap,'child').map(r=>r.key), ['lost','middle','child']);
+    assert.equal(familyMap.get('lost').item, undefined);
+    assert.equal(familyMap.get('child').current, true);
+    familyMap.get('child').first = 'Original prompt';
+    assert.deepEqual([...matchingBranchKeys(family,familyMap,'original PROMPT')].sort(), ['child','lost','middle']);
+    assert.equal(matchingBranchKeys(family,familyMap,'absent').size,0);
+  `);
+  await run(`(async () => {
+    const row = {item:{id:'now', branch_parent_id:'parent', branch_record_id:'origin',
+                       conversation_records:[{id:'origin'},{id:'now'}]}};
+    const reads = [];
+    await loadBranchPreview(row, async id => {
+      reads.push(id);
+      return id === 'origin' ? {first:'Branch start', shared:'Verified prefix', latest:'Older text'}
+                             : {latest:'', latest_verified:false};
+    });
+    assert.deepEqual(reads, ['origin','now']);
+    assert.equal(row.first,'Branch start'); assert.equal(row.shared,'Verified prefix');
+    assert.equal(row.latest, ''); assert.equal(row.latestUnverified,true);
+    const partial = {item:row.item};
+    await loadBranchPreview(partial, async id => {
+      if (id === 'origin') throw Error();
+      return {latest:'Current record'};
+    });
+    assert.equal(partial.originFailed,true); assert.equal(partial.latest,'Current record');
+  })()`);
   vm.runInContext(section('function renderCard(', 'function renderMsg('), context);
   run(`
     const ICONS = {}, renderMsg = () => '', projectKey = () => '',

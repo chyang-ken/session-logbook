@@ -1338,18 +1338,32 @@ _BRANCH_SUMMARIES = OrderedDict()
 _BRANCH_SUMMARY_LOCK = threading.Lock()
 
 
+_BRANCH_PREVIEW_MARKUP = re.compile(r"<!--.*?-->|<ref>.*?</ref>", re.DOTALL)
+
+
+def _branch_preview(turn, length):
+    if not turn.get("branch_user_verified", True):
+        return ""
+    text = turn.get("text", "")
+    # Formatting from voice input and quoted context can consume the entire
+    # excerpt. Preserve a literal markup-only message and the original reader.
+    if "<!--" in text or "<ref>" in text:
+        text = _BRANCH_PREVIEW_MARKUP.sub("", text).strip() or text
+    return text[:length]
+
+
 def branch_summary(conv):
     users = [t for t in conv['turns'] if t['type'] == 'user']
     index = conv.get('fork_user_index')
     first = users[index] if type(index) is int and 0 <= index < len(users) else {}
     # Use the inherited prefix actually visible in this child. Its parent's
     # current tail can include work that happened long after the fork.
-    shared = users[index - 1] if first and index > 0 else {}
-    last = users[-1] if users else {}
-    verified = last.get('branch_user_verified', True)
-    return {'id': conv['id'], 'latest': last.get('text', '')[:500] if verified else '',
-            'latest_verified': verified, 'first': first.get('text', '')[:180],
-            'shared': shared.get('text', '')[:180] if shared.get('branch_user_verified', True) else ''}
+    shared = next((users[i] for i in range(index - 1, -1, -1)
+                   if not users[i].get('branch_user_notice')), {}) if first else {}
+    last = next((t for t in reversed(users) if not t.get('branch_user_notice')), {})
+    return {'id': conv['id'], 'latest': _branch_preview(last, 500),
+            'latest_verified': last.get('branch_user_verified', True),
+            'first': _branch_preview(first, 180), 'shared': _branch_preview(shared, 180)}
 
 
 def extract_conversation(jsonl_path, include_rewound=False):
@@ -1378,8 +1392,10 @@ def extract_conversation(jsonl_path, include_rewound=False):
             saw_inherited = True
             if child_started:
                 boundary_valid = False
-        if (entry.get('body') or {}).get('kind') == 'user':
-            if first_child_user is None:
+        body = entry.get('body') or {}
+        side_notice = body.get('kind') == 'user' and body['text'].lstrip().startswith('<side-sessions-event>')
+        if body.get('kind') == 'user':
+            if first_child_user is None and not side_notice:
                 if not owner:
                     boundary_valid = False
                 elif owner == jsonl_path.stem and saw_inherited:
@@ -1459,7 +1475,10 @@ def extract_conversation(jsonl_path, include_rewound=False):
                 turns.append({'type': 'system_notification', 'kind': 'harness_note',
                               'text': _truncate_conv(body['text'], CONV_HARNESS_NOTE_MAX), 'ts': ts})
             else:
-                turns.append({'type': body['kind'], 'text': _truncate_conv(body['text'], CONV_USER_MAX), 'ts': ts})
+                turn = {'type': body['kind'], 'text': _truncate_conv(body['text'], CONV_USER_MAX), 'ts': ts}
+                if side_notice:
+                    turn['branch_user_notice'] = True
+                turns.append(turn)
     close_error_run()
     titles = [title for raw in model['custom_titles'] if (title := _clean_custom_title(raw))]
     return {
@@ -2381,39 +2400,51 @@ def _search_result_cards(hits):
     """Build cards for the matched conversations without scanning or serving the full list."""
     if not hits:
         return []
+    cached = _search_cache_items()
     facts = _search_conversations()
     current_ids = {hit.get("conversation_current_id") or hit["id"] for hit in hits}
-    linked = [facts.get(sid, {}) for sid in current_ids]
-    if any(f.get("branch_children") or f.get("branch_parent_id") for f in linked):
-        # The card's Branch tree action needs the other current cards in the same tree.
-        current_by_conversation = {}
-        neighbors = {}
-        for sid, record in facts.items():
-            if sid != record.get("conversation_current_id"):
-                continue
-            cid = record["conversation_id"]
-            current_by_conversation[cid] = sid
-            parent = record.get("branch_parent_id")
-            if parent:
-                neighbors.setdefault(cid, []).append(parent)
-                neighbors.setdefault(parent, []).append(cid)
-        pending = [f["conversation_id"] for f in linked if f.get("conversation_id") in neighbors]
-        visited = set()
-        while pending:
-            cid = pending.pop()
-            if cid in visited:
-                continue
-            visited.add(cid)
-            if cid in current_by_conversation:
-                current_ids.add(current_by_conversation[cid])
-            pending.extend(neighbors.get(cid, []))
+    return _related_record_cards(cached, facts, current_ids, [hit["id"] for hit in hits])
+
+
+def _related_record_cards(cached, facts, current_ids, additional_ids=()):
     members = set(current_ids)
     for sid in current_ids:
         members.update(r["id"] for r in facts.get(sid, {}).get("conversation_records", []))
-    members.update(hit["id"] for hit in hits)
-    selected = [m for _, m in _search_cache_items() if m.get("id") in members]
+    members.update(additional_ids)
+    selected = [m for _, m in cached if m.get("id") in members]
     records = _dedup_by_id(sorted(selected, key=activity_time, reverse=True))
     return _session_cards(records, facts)
+
+
+def branch_family(session_id):
+    """Read one connected fork family, independently of the visible or filtered list."""
+    cached = _search_cache_items()
+    facts = _search_conversations()
+    current = {f["conversation_id"]: sid for sid, f in facts.items()
+               if f.get("conversation_current_id") == sid}
+    origin = facts.get(session_id) or facts.get(current.get(session_id))
+    if not origin:
+        return None
+    neighbors = {}
+    for cid, sid in current.items():
+        parent = facts[sid].get("branch_parent_id")
+        if parent:
+            neighbors.setdefault(parent, []).append(cid)
+            neighbors.setdefault(cid, []).append(parent)
+    pending, visited = [origin["conversation_id"]], set()
+    while pending:
+        cid = pending.pop()
+        if cid not in visited:
+            visited.add(cid)
+            pending.extend(neighbors.get(cid, ()))
+    ids = {current[cid] for cid in visited if cid in current}
+    # The view needs titles, identity and physical record ids for evidence. Exclude
+    # card bodies, transcript paths and personal notes from the family response.
+    fields = ("id", "display_title", "conversation_id", "conversation_current_id",
+              "conversation_records", "branch_parent_id", "branch_record_id", "branch_children")
+    cards = [{key: m[key] for key in fields if key in m}
+             for m in _related_record_cards(cached, facts, ids) if m["id"] in ids]
+    return {"current": origin["conversation_id"], "cards": cards}
 
 
 # ---------- Full-text search ----------
@@ -3923,6 +3954,13 @@ class Handler(BaseHTTPRequestHandler):
                 _vendor_content_type(vendor_path),
                 extra_headers={"Cache-Control": "no-cache"},
             )
+
+        branch_route = re.fullmatch(r"/api/sessions/([^/]+)/branches", path)
+        if branch_route:
+            family = branch_family(urllib.parse.unquote(branch_route[1]))
+            if family is None:
+                return self._send_json(404, {"error": "Session not found"})
+            return self._send_json(200, family)
 
         if path == "/api/session-choices":
             from sources.session_identity import session_choices

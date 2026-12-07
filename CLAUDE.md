@@ -192,7 +192,12 @@ been lost, behind an editor that silently writes somewhere else. `title_override
 
 A conversation with user-fork evidence carries `branch_parent_id` and `branch_record_id`
 (the physical record that owns the fork). A parent card carries `branch_children`. These
-form a tree of conversations, excluding compaction and sub-agent relationships. In the reader,
+form a tree of conversations, excluding compaction and sub-agent relationships.
+`GET /api/sessions/<id>/branches` resolves a record or conversation ID and returns
+`{current, cards}` for its family. Search and paginated lists need only their own cards.
+Opening the branch dialog loads previews for the current path first. The whole-tree view
+can search titles and shared, first, or latest user previews while retaining ancestor context.
+In the reader,
 `fork_user_index` is the zero-based index among rendered human turns, or null when the
 first post-fork human message cannot be verified. `?branch_summary=1` on the conversation
 endpoint returns the latest user preview, first post-fork preview, and last verified shared user preview.

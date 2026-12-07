@@ -94,6 +94,21 @@ class HumanTurnRuleTests(unittest.TestCase):
         rows[0].pop('sessionId')
         self.assertIsNone(server.extract_conversation(self.write(rows))['fork_user_index'])
 
+    def test_branch_previews_skip_side_notices_without_moving_the_reader_anchor(self):
+        parent = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+        notice = '<side-sessions-event>Session state changed</side-sessions-event>'
+        rows = [user('Original request', 1, sessionId=parent),
+                user(notice, 2, parentUuid='u1'),
+                user('<!-- source -->First own prompt <ref>copied material</ref>', 3, parentUuid='u2'),
+                user(notice, 4, parentUuid='u3')]
+        data = server.extract_conversation(self.write(rows))
+        users = [t for t in data['turns'] if t['type'] == 'user']
+        self.assertEqual(users[data['fork_user_index']]['text'], rows[2]['message']['content'])
+        summary = server.branch_summary(data)
+        self.assertEqual(summary['first'], 'First own prompt')
+        self.assertEqual(summary['latest'], 'First own prompt')
+        self.assertEqual(summary['shared'], 'Original request')
+
     def kinds(self, path):
         return [t['type'] for t in self.turns(path)]
 

@@ -1988,36 +1988,64 @@
   .card-lineage a { color: var(--text-2); text-decoration: underline; }
   .card-lineage a:hover { color: var(--accent); }
   .branch-dialog {
-    width: min(640px, 92vw); max-height: 80vh; border: 1px solid var(--border);
-    border-radius: 10px; padding: 18px; color: var(--text-1); background: var(--bg-card);
+    width: min(1080px, 95vw); max-height: 90vh; max-height: 90dvh; padding: 0;
+    border: 1px solid var(--border); border-radius: 12px; color: var(--text-1);
+    background: var(--bg-card); box-shadow: var(--shadow-hover); overflow: auto;
   }
-  .branch-dialog::backdrop { background: rgba(0,0,0,.25); }
-  .branch-dialog header { display: flex; justify-content: space-between; align-items: center; }
-  .branch-dialog h2 { margin: 0; font-size: 17px; }
+  .branch-dialog::backdrop { background: rgb(0 0 0 / .32); }
+  .branch-dialog [hidden] { display: none; }
+  .branch-head, .branch-subhead { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+  .branch-head { padding: 18px 24px; border-bottom: 1px solid var(--border); }
+  .branch-head h2 { margin: 0; font-size: clamp(17px, 2.3vw, 27px); overflow-wrap: anywhere; }
+  .branch-meta { margin: 3px 0 0; color: var(--text-2); font-size: 12px; }
+  .branch-status { padding: 16px 24px; }
+  .branch-layout { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(240px, 1fr); }
+  .branch-canvas, .branch-detail { min-width: 0; padding: clamp(16px, 2.8vw, 32px); max-height: 70vh; overflow: auto; }
+  .branch-canvas { background-color: var(--bg); background-image: radial-gradient(var(--border) .8px, transparent .9px); background-size: 15px 15px; }
+  .branch-detail { border-left: 1px solid var(--border); overflow-wrap: anywhere; }
+  .branch-modes { display: inline-flex; gap: 2px; padding: 3px; border-radius: 8px; background: var(--bg-hover); }
+  .branch-modes button, .branch-tile, .branch-more, .branch-open, .branch-link {
+    font: inherit; cursor: pointer; color: inherit;
+  }
+  .branch-modes button { padding: 5px 10px; border: 0; border-radius: 6px; background: none; font-size: 13px; }
+  .branch-modes [aria-pressed="true"] { background: var(--bg-card); box-shadow: var(--shadow); font-weight: 600; }
+  .branch-subhead { margin: 16px 0 12px; flex-wrap: wrap; }
+  .branch-subhead h3, .branch-detail h4 { margin: 0; font-size: 14px; }
+  .branch-link { background: none; border: 0; padding: 2px 0; color: var(--accent); text-decoration: underline; text-underline-offset: 3px; font-size: 13px; }
+  .branch-search { width: 100%; margin-bottom: 12px; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; font: inherit; font-size: 13px; color: var(--text-1); background: var(--bg-card); }
+  .branch-stop, .branch-point { position: relative; padding-left: 28px; }
+  .branch-stop::before, .branch-point::before { content: ""; position: absolute; left: 6px; inset-block: 0; border-left: 2px solid var(--text-4); }
+  .branch-stop:first-child::before { top: 18px; }
+  .branch-stop:last-of-type::before { bottom: auto; height: 18px; }
+  .branch-stop:first-child:last-of-type::before { display: none; }
+  .branch-stop::after, .branch-point::after { content: ""; position: absolute; left: 2px; top: 14px; width: 10px; height: 10px; border: 2px solid var(--sage); border-radius: 50%; background: var(--bg); box-sizing: border-box; }
+  .branch-stop:has([aria-pressed="true"])::after { background: var(--sage); }
+  .branch-point { padding-block: 10px 14px; }
+  .branch-point::after { width: 8px; height: 8px; left: 3px; top: 14px; border-radius: 0; transform: rotate(45deg); border-color: var(--gold); }
+  .branch-point p { margin: 3px 0 0; font-size: 14px; overflow-wrap: anywhere; }
+  .branch-tag, .branch-preview, .branch-empty { color: var(--text-2); }
+  .branch-tag, .branch-preview { display: block; font-size: 12px; }
+  .branch-tile { display: block; width: 100%; min-width: min(160px, 55vw); text-align: left; overflow-wrap: anywhere; border: 1px solid var(--border); border-radius: 7px; background: var(--bg-card); padding: 8px 12px; }
+  .branch-tile:hover { border-color: var(--text-3); }
+  .branch-tile[aria-pressed="true"] { border-color: var(--sage); background: color-mix(in srgb, var(--sage) 8%, var(--bg-card)); }
+  .branch-tile[aria-current="true"] .branch-tag { color: var(--sage); }
+  .branch-preview { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .branch-more { margin: 12px 0 0 28px; padding: 6px 10px; font-size: 13px; background: var(--bg-card); border: 1px dashed var(--text-3); border-radius: 6px; }
   .branch-tree, .branch-tree ul { list-style: none; margin: 0; padding: 0; }
-  .branch-tree ul { padding-left: 1.25rem; }
-  .branch-tree li { position: relative; padding-top: 6px; }
-  .branch-tree ul > li::before, .branch-tree ul > li::after {
-    content: ''; position: absolute; pointer-events: none; left: -.75rem;
+  .branch-tree ul:not(:empty) { margin-left: 8px; padding-left: 13px; border-left: 1px solid var(--text-4); }
+  .branch-tree li { position: relative; padding: 3px 0; }
+  .branch-tree ul > li::before { content: ""; position: absolute; top: 18px; left: -13px; width: 13px; border-top: 1px solid var(--text-4); }
+  .branch-detail h3 { margin: 5px 0 16px; font-size: clamp(17px, 2.1vw, 24px); }
+  .branch-detail section { padding: 12px 0; border-top: 1px solid var(--border); }
+  .branch-detail p { margin: 5px 0 0; line-height: 1.65; white-space: pre-wrap; }
+  .branch-open { padding: 8px 12px; margin-top: 8px; border: 1px solid var(--accent); border-radius: 7px; background: var(--accent); color: white; font-size: 13px; }
+  .branch-detail > .branch-link { display: block; margin-top: 12px; }
+  @media (max-width: 760px) {
+    .branch-head { padding: 12px 16px; }
+    .branch-layout { grid-template-columns: minmax(0, 1fr); }
+    .branch-canvas { max-height: 48vh; max-height: 48dvh; }
+    .branch-detail { border: 0; border-top: 1px solid var(--border); max-height: none; }
   }
-  .branch-tree ul > li::before { top: 0; bottom: 0; border-left: 1px solid var(--border); }
-  .branch-tree ul > li:last-child::before { bottom: auto; height: 22px; }
-  .branch-tree ul > li::after { top: 22px; width: .75rem; border-top: 1px solid var(--border); }
-  .branch-tree ul > li:only-child { padding-top: 5px; }
-  @media (max-width: 480px) { .branch-dialog { padding: 10px; } .branch-tree ul { padding-left: .85rem; } }
-  .branch-row {
-    display: grid; gap: 4px; min-width: min(180px, 60vw);
-    padding: 8px; border: 1px solid var(--border-light); border-radius: 5px;
-    overflow-wrap: anywhere; font-size: 12px;
-  }
-  .branch-row[aria-current="true"] { border-color: var(--accent); background: var(--bg-hover); }
-  .branch-row button {
-    justify-self: start; text-align: left; padding: 1px 0; color: var(--text-1);
-    font: inherit; font-weight: 600; letter-spacing: normal; text-transform: none;
-  }
-  .branch-row button:hover:not(:disabled) { color: var(--accent); }
-  .branch-row small { color: var(--text-2); }
-  .branch-row small:empty { display: none; }
   /* Notes written on a superseded record: shown under the conversation's own note, never
      merged into it, so nothing the user typed is concatenated away or hidden. */
   .card-older-notes {
@@ -3997,9 +4025,9 @@ function bindCardEvents(cards = document.querySelectorAll('.card')) {
 }
 
 // Branches use conversation ids. Record ids remain the destinations for source evidence.
-function branchRows(id) {
-  const current = conversationId(currentItemFor(id));
-  const entries = new Map(conversationItems().map(m => [conversationId(m), m]));
+function branchRows(id, cards = conversationItems()) {
+  const entries = new Map(cards.map(m => [conversationId(m), m]));
+  const current = entries.has(id) ? id : conversationId(cards.find(m => m.id === id) || currentItemFor(id));
   const children = new Map();
   for (const [key, m] of entries) {
     if (!m.branch_parent_id) continue;
@@ -4024,83 +4052,274 @@ function branchRows(id) {
   return rows;
 }
 
-function openBranchTree(id) {
-  const rows = branchRows(id);
+function branchPath(nodes, key) {
+  const path = [], seen = new Set();
+  for (let row = nodes.get(key); row && !seen.has(row.key); row = nodes.get(row.item?.branch_parent_id)) {
+    path.push(row);
+    seen.add(row.key);
+  }
+  return path.reverse();
+}
+
+function branchTitle(row) {
+  if (!row.item) return 'Parent transcript unavailable · ' + shortId(row.key);
+  return row.item.display_title || row.item.custom_title || 'Untitled session · ' + shortId(row.key);
+}
+
+function matchingBranchKeys(rows, nodes, query) {
+  const term = query.trim().toLocaleLowerCase();
+  if (!term) return new Set(nodes.keys());
+  const visible = new Set();
+  for (const row of rows) {
+    if ([branchTitle(row), row.first, row.shared, row.latest].some(text => text?.toLocaleLowerCase().includes(term))) {
+      for (const ancestor of branchPath(nodes, row.key)) visible.add(ancestor.key);
+    }
+  }
+  return visible;
+}
+
+async function loadBranchPreview(row, summary) {
+  const item = row.item;
+  if (item.branch_parent_id) {
+    try {
+      const evidence = await summary(item.branch_record_id || item.id);
+      row.first = evidence.first;
+      row.shared = evidence.shared;
+    } catch { row.originFailed = true; }
+  }
+  // A rewind can put the newest user input on a different physical record.
+  const members = conversationRecords(item).map(r => r.id);
+  if (!members.length) members.push(item.id);
+  try {
+    for (const record of members.reverse()) {
+      const evidence = await summary(record);
+      row.latest = evidence.latest;
+      row.latestUnverified = evidence.latest_verified === false;
+      if (row.latest || row.latestUnverified) break;
+    }
+  } catch { row.latestFailed = true; }
+}
+
+async function openBranchTree(id) {
+  document.querySelector('.branch-dialog')?.close();
   const panel = document.createElement('dialog');
   panel.className = 'branch-dialog';
   panel.setAttribute('aria-label', 'Branch tree');
-  panel.innerHTML = '<header><h2>Branch tree</h2><button class="btn">Close</button></header>';
-  panel.querySelector('button').onclick = () => panel.close();
-  const requests = new Map();
+  panel.innerHTML = `<header class="branch-head"><div><h2>Branch tree</h2><p class="branch-meta"></p></div>
+    <button class="btn branch-close" type="button">Close</button></header>
+    <div class="branch-status" role="status">Loading branch family…</div>
+    <div class="branch-layout" hidden>
+      <div class="branch-canvas">
+        <div class="branch-modes" role="group" aria-label="Branch view">
+          <button type="button" data-mode="path">Branch path</button><button type="button" data-mode="tree">Whole tree</button>
+        </div>
+        <div class="branch-subhead"><h3></h3><button type="button" class="branch-link branch-home">Back to current session</button></div>
+        <input class="branch-search" type="search" placeholder="Find a branch title or message" aria-label="Find a branch title or message" hidden>
+        <div class="branch-map"></div>
+      </div><section class="branch-detail" aria-label="Selected session"></section>
+    </div>`;
+  const $ = selector => panel.querySelector(selector);
+  const status = $('.branch-status'), canvas = $('.branch-canvas'), map = $('.branch-map');
+  const detail = $('.branch-detail'), search = $('.branch-search'), home = $('.branch-home');
+  const controller = new AbortController();
+  panel.addEventListener('close', () => { controller.abort(); panel.remove(); }, {once:true});
+  $('.branch-close').onclick = () => panel.close();
+  document.body.append(panel);
+  panel.showModal();
+
+  let family;
+  try {
+    const response = await fetch('/api/sessions/' + encodeURIComponent(id) + '/branches', {signal:controller.signal});
+    if (!response.ok) throw Error();
+    family = await response.json();
+    if (!Array.isArray(family.cards) || !family.cards.length) throw Error();
+  } catch {
+    if (!panel.open) return;
+    status.textContent = 'Could not load the branch family. ';
+    const retry = document.createElement('button');
+    retry.className = 'branch-link';
+    retry.textContent = 'Try again';
+    retry.onclick = () => openBranchTree(id);
+    status.append(retry, ' · ');
+    const open = document.createElement('button');
+    open.className = 'branch-link';
+    open.textContent = 'Open conversation';
+    open.onclick = () => {
+      panel.close();
+      if (!_convStandalone) openConversation(id);
+    };
+    status.append(open);
+    return;
+  }
+  if (!panel.open) return;
+  const rows = branchRows(family.current, family.cards);
+  const nodes = new Map(rows.map(row => [row.key, row]));
+  const current = family.current;
+  if (!nodes.get(current)?.item) {
+    status.textContent = 'The selected session is no longer available.';
+    return;
+  }
+  const root = rows[0];
+  const requests = new Map(), queued = new Set();
+  let active = 0, frame = 0, selected = current, mode = 'path';
+  const make = (tag, cls, text) => {
+    const el = document.createElement(tag);
+    if (cls) el.className = cls;
+    if (text) el.textContent = text;
+    return el;
+  };
+  const button = (cls, label, action) => {
+    const el = make('button', cls, label);
+    el.type = 'button';
+    el.onclick = action;
+    return el;
+  };
+  const counted = (n, singular, plural) => n + ' ' + (n === 1 ? singular : plural);
+
+  $('.branch-head h2').textContent = branchTitle(root);
+  $('.branch-meta').textContent = 'Branch tree · ' + counted(rows.filter(r => r.item).length, 'session', 'sessions')
+    + ' · ' + counted(root.count, 'direct branch', 'direct branches');
+  status.hidden = true;
+  $('.branch-layout').hidden = false;
+
   function summary(record) {
     if (!requests.has(record)) requests.set(record,
-      fetch('/api/sessions/' + encodeURIComponent(record) + '/conversation?branch_summary=1')
+      fetch('/api/sessions/' + encodeURIComponent(record) + '/conversation?branch_summary=1', {signal:controller.signal})
         .then(res => { if (!res.ok) throw Error(); return res.json(); }));
     return requests.get(record);
   }
-  const jobs = [], levels = [document.createElement('ul')];
-  levels[0].className = 'branch-tree';
-  panel.append(levels[0]);
-  for (const {key, item, depth, current, count} of rows) {
-    const node = document.createElement('li');
-    levels[depth].append(node);
-    const row = document.createElement('section');
-    row.className = 'branch-row';
-    if (current) row.setAttribute('aria-current', 'true');
-    const title = item?.display_title || item?.custom_title || ('Untitled session · ' + shortId(key));
-    const origin = item?.branch_record_id || item?.id;
-    const caption = [current && 'Current session', count > 0 && (count + (count === 1 ? ' branch' : ' branches'))]
-      .filter(Boolean).join(' · ');
-    row.innerHTML = `<button class="btn">${escapeHtml(title)}</button>${caption ? '<small>' + escapeHtml(caption) + '</small>' : ''}`;
-    const open = row.querySelector('button');
-    if (item) {
-      open.onclick = () => {
-        panel.close();
-        openConversation(origin, {forkStart:!!item.branch_parent_id});
-      };
-      const latest = document.createElement('div');
-      const shared = document.createElement('small');
-      const first = document.createElement('small');
-      latest.textContent = 'Loading user message…';
-      row.append(shared, first, latest);
-      jobs.push(async () => {
-        try {
-          const members = conversationRecords(item).map(r => r.id);
-          if (!members.length) members.push(item.id);
-          let preview;
-          for (const record of members.reverse()) {
-            preview = await summary(record);
-            if (preview.latest || preview.latest_verified === false || !panel.open) break;
-          }
-          latest.textContent = preview.latest_verified === false ? 'Latest user message unverified'
-            : preview.latest ? 'Latest user · ' + preview.latest : 'No recorded user message';
-          if (item.branch_parent_id && panel.open) {
-            const evidence = await summary(origin);
-            if (evidence.shared) shared.textContent = 'Shared through · ' + evidence.shared;
-            first.textContent = evidence.first ? 'Branch starts · ' + evidence.first : 'First post-fork message unverified';
-          }
-        } catch { latest.textContent = 'Could not read branch messages'; }
+  function pump() {
+    while (active < 2 && queued.size && panel.open) {
+      const row = queued.values().next().value;
+      queued.delete(row);
+      row.loading = true;
+      active++;
+      loadBranchPreview(row, summary).finally(() => {
+        row.done = true;
+        active--;
+        if (!panel.open) return;
+        if (!frame) frame = requestAnimationFrame(() => { frame = 0; if (panel.open) draw(); });
+        pump();
       });
-    } else {
-      open.disabled = true;
-      open.textContent = 'Parent transcript unavailable · ' + shortId(key);
-    }
-    node.append(row);
-    if (count) {
-      const children = document.createElement('ul');
-      levels[depth + 1] = children;
-      node.append(children);
     }
   }
-  panel.addEventListener('close', () => panel.remove(), {once:true});
-  document.body.append(panel);
-  panel.showModal();
-  async function loadRows() {
-    while (panel.open && jobs.length) await jobs.shift()();
+  function choose(key, view, focusRow = false) {
+    selected = key;
+    mode = view;
+    if (mode === 'path') search.value = '';
+    const path = branchPath(nodes, selected);
+    queued.clear();
+    const needed = [nodes.get(selected), ...path.slice().reverse(), ...(mode === 'tree' ? rows : [])];
+    for (const row of needed) if (row.item && !row.loading && !row.done) queued.add(row);
+    draw();
+    if (focusRow) map.querySelector('[aria-pressed="true"]')?.focus({preventScroll:true});
+    pump();
   }
-  loadRows(); loadRows();
+  function selectTile(row) {
+    choose(row.key, mode, true);
+    if (matchMedia('(max-width: 760px)').matches) detail.scrollIntoView({block:'nearest'});
+  }
+  function tile(row, view) {
+    const el = button('branch-tile', '', () => selectTile(row));
+    el.dataset.branchKey = row.key;
+    el.setAttribute('aria-pressed', String(row.key === selected));
+    if (row.current) el.setAttribute('aria-current', 'true');
+    const caption = [view === 'path' && (row.depth ? 'Branch' : 'Root'), row.current && 'Current session'].filter(Boolean);
+    if (caption.length) el.append(make('span', 'branch-tag', caption.join(' · ')));
+    el.append(make('strong', '', branchTitle(row)));
+    if (view === 'tree' && (row.first || row.latest)) el.append(make('span','branch-preview',row.first || row.latest));
+    return el;
+  }
+  function pathView() {
+    const path = branchPath(nodes, selected);
+    const graph = make('div','branch-path');
+    for (const row of path) {
+      if (row.depth) {
+        const point = make('div','branch-point');
+        point.append(make('span','branch-tag','Last shared user message'), make('p','', row.shared ||
+          (row.originFailed ? 'Could not read the shared message.' : row.done ? 'Shared message unverified.' : 'Loading…')));
+        graph.append(point);
+      }
+      const line = make('div','branch-stop');
+      line.append(tile(row, 'path'));
+      graph.append(line);
+    }
+    if (rows.length > path.length) {
+      const parent = nodes.get(nodes.get(selected).item?.branch_parent_id);
+      const peers = parent ? parent.count - 1 : 0;
+      graph.append(button('branch-more', peers ? 'View ' + counted(peers,'sibling branch','sibling branches')
+        : 'View ' + counted(rows.length - path.length,'other session','other sessions'), () => {
+        choose(selected, 'tree', true);
+        map.querySelector('[aria-pressed="true"]')?.scrollIntoView({block:'nearest'});
+      }));
+    }
+    return graph;
+  }
+  function treeView() {
+    const visible = matchingBranchKeys(rows, nodes, search.value);
+    if (!visible.size) return make('p','branch-empty', active || queued.size ? 'Searching message previews…' : 'No matching branches.');
+    const group = make('ul','branch-tree'), levels = [group];
+    for (const row of rows) {
+      if (!visible.has(row.key)) continue;
+      const node = make('li');
+      node.append(tile(row,'tree'));
+      levels[row.depth].append(node);
+      if (row.count) {
+        levels[row.depth + 1] = make('ul');
+        node.append(levels[row.depth + 1]);
+      }
+    }
+    return group;
+  }
+  function openSelected(row, atFork) {
+    const record = atFork ? row.item.branch_record_id || row.item.id : row.item.id;
+    panel.close();
+    if (_convStandalone) location.assign('/?session=' + encodeURIComponent(record) + (atFork ? '&fork=1' : ''));
+    else openConversation(record, {forkStart:atFork});
+  }
+  function draw() {
+    const focusedKey = document.activeElement?.dataset.branchKey;
+    const focusedAction = detail.contains(document.activeElement) && document.activeElement?.dataset.action;
+    const row = nodes.get(selected);
+    for (const control of panel.querySelectorAll('[data-mode]')) control.setAttribute('aria-pressed', String(mode === control.dataset.mode));
+    home.hidden = selected === current;
+    search.hidden = mode === 'path';
+    $('.branch-subhead h3').textContent = mode === 'path' ? 'Where the conversation branched' : 'Session relationships';
+    map.replaceChildren(mode === 'path' ? pathView() : treeView());
+    detail.replaceChildren(make('span','branch-tag',row.current ? 'Session details · Current session' : 'Session details'),
+      make('h3','',branchTitle(row)));
+    if (row.item) {
+      function message(label, body, fallback, failed) {
+        const block = make('section');
+        block.append(make('h4','',label), make('p',body ? '' : 'branch-empty',body ||
+          (failed ? 'Could not read this message.' : row.done ? fallback : 'Loading…')));
+        detail.append(block);
+      }
+      if (row.item.branch_parent_id) message('First user message after the fork',row.first,'First post-fork message unverified.',row.originFailed);
+      message('Latest user message',row.latest,row.latestUnverified ? 'Latest user message unverified.' : 'No recorded user message.',row.latestFailed);
+      const open = button('branch-open', row.first ? 'Open at branch start' : 'Open conversation', () => openSelected(row, !!row.first));
+      open.dataset.action = 'open';
+      detail.append(open);
+    }
+    if (mode === 'tree') {
+      const path = button('branch-link','View this branch path', () => { choose(selected,'path',true); canvas.scrollTop = 0; });
+      path.dataset.action = 'path';
+      detail.append(path);
+    }
+    if (focusedKey !== undefined) {
+      const previous = [...map.querySelectorAll('[data-branch-key]')].find(el => el.dataset.branchKey === focusedKey);
+      previous?.focus({preventScroll:true});
+    }
+    if (focusedAction) detail.querySelector('[data-action="' + focusedAction + '"]')?.focus({preventScroll:true});
+  }
+  for (const control of panel.querySelectorAll('[data-mode]')) control.onclick = () => {
+    choose(selected, control.dataset.mode);
+    canvas.scrollTop = 0;
+  };
+  search.oninput = () => draw();
+  home.onclick = () => { choose(current,'path',true); canvas.scrollTop = 0; };
+  choose(current,'path');
 }
-
 // ---------- Conversation overlay ----------
 let $conv = null;
 let $convNav = null;       // {prev, next, gotoIndex} navigation controller for the current conversation
@@ -4811,6 +5030,7 @@ function renderConv(data, meta) {
       <span class="conv-nav-goto-label">go to</span>
       <input class="conv-nav-goto" id="conv-goto" type="number" min="1" max="${userCount}" placeholder="#">
       <button class="conv-nav-btn" id="conv-latest" data-tooltip="Jump to latest message">latest</button>
+      ${data.branch_parent_id || data.branch_children ? '<button class="conv-nav-btn" id="conv-branch-tree">Branch tree</button>' : ''}
       ${data.branch_parent_id || codexFork || forkedFrom ? `<button class="conv-nav-btn" id="conv-fork-start"${(Number.isInteger(data.fork_user_index) || (data.branch_record_id && data.branch_record_id !== data.id)) && !historicalView ? '' : ' disabled title="First post-fork user message could not be verified"'}>Branch start</button>` : ''}
       <span class="conv-hint">k/j prev/next</span>
     </div>
@@ -5048,6 +5268,7 @@ function renderConv(data, meta) {
 
   // Bind user-msg navigation
   $convNav = bindConvNav(body, head);
+  head.querySelector('#conv-branch-tree')?.addEventListener('click', () => openBranchTree(data.id));
   head.querySelector('#conv-fork-start')?.addEventListener('click', () => jumpToFork(data));
 
   // Bind in-conversation find
