@@ -131,7 +131,9 @@ resolved once, in `antigravity.py`, so no surface can show a branch the conversa
    surface -- the reader, the exports, the handoff, CLI `context` -- shows those tags instead of
    re-deriving them. Reading a conversation id gives the whole window; reading a record id gives
    exactly that record; writes and cursors still land on the current record. See
-   [`docs/decisions/2026-12-08-whole-window-reading.md`](docs/decisions/2026-12-08-whole-window-reading.md).
+   [`docs/decisions/2026-12-08-whole-window-reading.md`](docs/decisions/2026-12-08-whole-window-reading.md)
+   and the principle behind both levels, "Two units" in [`docs/philosophy.md`](docs/philosophy.md):
+   the record is the unit of evidence, the conversation the unit of reading.
 6. **`state.json` stays keyed by record and is never re-keyed.** The conversation-level view
    is produced at read time by `session_identity.merge_conversation_state` -- one function,
    one place to change the policy. Starred is a union (earliest `starred_at`); archived is

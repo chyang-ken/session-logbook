@@ -41,6 +41,10 @@ changes with the reader:
   rewind". A rewind usually dropped one message, not the file before it, and the record does
   not say who acted.
 
+The maintainer approved recording the principle behind this in the project's charter: it is
+recorded as "Two units: the record holds the evidence, the conversation is what is read" in
+[`../philosophy.md`](../philosophy.md).
+
 ## The two earlier rules this changes, and why they were made
 
 Both rules were sound for the problem and the evidence of their day. This change keeps what
