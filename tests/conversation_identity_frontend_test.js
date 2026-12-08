@@ -168,10 +168,10 @@ state.q = '';
 
 // --- relation wording ---
 run(`
-assert.equal(recordRelationLabel(null), 'First record');
-assert.equal(recordRelationLabel('rewind'), 'Rewound from the previous record');
-assert.equal(recordRelationLabel('continuation'), 'Continued from the previous record');
-assert.equal(recordRelationLabel('compaction-continuation'), 'Continued after a compaction');
+assert.equal(recordRelationLabel(null), 'First file');
+assert.equal(recordRelationLabel('rewind'), 'New file · the app recorded a rewind');
+assert.equal(recordRelationLabel('continuation'), 'New file · the app recorded a continuation');
+assert.equal(recordRelationLabel('compaction-continuation'), 'New file · after a compaction');
 assert.equal(recordRelationLabel('something-new'), 'something-new', 'an unknown relation is shown, not dropped');
 `);
 

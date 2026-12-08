@@ -38,8 +38,9 @@ EARLY_CAPS = ((2_000, 1_500), (1_000, 800), (600, 500), (400, 400), (200, 200))
 # Cap for any single item when even the last turn alone does not fit.
 LAST_TURN_ITEM_CAP = 4_000
 
-# Where an item starts: an anchored line (`[L12] ...`, Devin's `## [N7] ...`).
-_ITEM_RE = re.compile(r"^(?:##\s*)?\[[LN]\d+\]")
+# Where an item starts: an anchored line (`[L12] ...`, Devin's `## [N7] ...`, or a
+# conversation window's `[F3:L12] ...`, which names its own file).
+_ITEM_RE = re.compile(r"^(?:##\s*)?\[(?:F\d+:)?[LN]\d+\]")
 _ASSISTANT_RE = re.compile(r"^(?:##\s*)?\[[LN]\d+\]\s+ASSISTANT\b")
 _ANCHOR_RE = re.compile(r"\[([LN])(\d+)\]")
 
@@ -269,4 +270,4 @@ def strip_anchors(text: str) -> str:
 
     `[U#]` turn numbers stay: they still let that reader and the user refer to a turn.
     """
-    return re.sub(r"\[[LN]\d+\] ?", "", text)
+    return re.sub(r"\[(?:F\d+:)?[LN]\d+\] ?", "", text)

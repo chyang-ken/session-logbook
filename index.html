@@ -1962,6 +1962,38 @@
   .conv-rewind a { color: var(--text-2); text-decoration: underline; }
   .conv-rewind-record { padding: 2px 0; }
   .conv-abandoned { margin-top: 6px; font-size: 12px; color: var(--text-3); }
+  /* A conversation the app saved as several files, read as one window (sources/claude_window.py).
+     The file timeline sits beside the stream; seams between files say what happened there. */
+  .conv-main { flex: 1; display: flex; min-height: 0; }
+  .conv-main > .conv-body { flex: 1; min-width: 0; }
+  .conv-rail { width: 212px; flex: none; overflow-y: auto; border-right: 1px solid var(--border); padding: 12px 10px 24px; font-size: 12px; background: var(--bg); }
+  .conv-rail-title { font-weight: 600; color: var(--text-1); }
+  .conv-rail-sub { color: var(--text-3); margin: 2px 0 8px; line-height: 1.5; }
+  .conv-rail-file { display: block; width: 100%; text-align: left; background: none; border: 1px solid transparent; border-radius: 6px; padding: 5px 7px; cursor: pointer; color: var(--text-1); font: inherit; }
+  .conv-rail-file:hover { background: var(--bg-hover); }
+  .conv-rail-file.active { border-color: var(--accent); background: var(--bg-card); }
+  .conv-rail-dates { font-family: var(--font-mono); font-size: 11px; color: var(--text-2); }
+  .conv-rail-count { color: var(--text-3); font-size: 11px; }
+  .conv-rail-bar { height: 4px; border-radius: 2px; background: var(--source-claude-solid); margin-top: 3px; }
+  .conv-rail-file.unloaded .conv-rail-bar { background: var(--text-4); }
+  .conv-rail-copy { visibility: hidden; color: var(--accent); margin-left: 4px; }
+  .conv-rail-file:hover .conv-rail-copy { visibility: visible; }
+  .conv-rail-seam { font-size: 11px; color: var(--text-3); padding: 1px 7px 1px 12px; }
+  .conv-window-line { font-size: 12px; color: var(--text-2); margin-top: 4px; line-height: 1.6; }
+  .conv-window-line a { color: var(--text-2); text-decoration: underline; cursor: pointer; }
+  .conv-window-line a:hover { color: var(--accent); }
+  .conv-seam { margin: 22px auto; max-width: 660px; border: 1px solid var(--border); border-radius: 8px; padding: 8px 14px; font-size: 12.5px; color: var(--text-2); text-align: center; line-height: 1.6; background: var(--bg-card); }
+  .conv-seam-title { color: var(--text-1); font-weight: 600; }
+  .conv-seam-note { color: var(--text-3); font-size: 11.5px; }
+  .conv-aside { text-align: left; margin: 8px 0; padding: 6px 10px; border-left: 3px solid var(--gold); background: rgba(217, 119, 6, 0.06); border-radius: 6px; }
+  .conv-aside > summary { cursor: pointer; color: var(--gold); font-size: 12px; }
+  .conv-aside .conv-turn, .conv-aside .conv-tools { opacity: 0.65; }
+  .conv-load-earlier { display: block; width: 100%; margin: 4px 0 14px; padding: 10px; background: var(--bg-hover); border: 1px dashed var(--border); border-radius: 8px; color: var(--text-2); cursor: pointer; font: inherit; font-size: 12.5px; }
+  .conv-load-earlier:hover { color: var(--accent); border-color: var(--accent); }
+  .conv-load-earlier:disabled { cursor: progress; }
+  .conv-window-start { text-align: center; color: var(--text-3); font-size: 12px; margin: 4px 0 14px; }
+  .export-scope { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px 8px; border-bottom: 1px solid var(--border-light); font-size: 12px; color: var(--text-2); }
+  .export-scope label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
   .conv-rewind-relation { color: var(--text-3); }
   .conv-rewind-current { color: var(--text-1); }
   /* Conversation records on a card: chrome, so mono and quiet (design-system §3). */
@@ -2650,17 +2682,295 @@ function conversationItems() { return state.items.filter(isCurrentRecord); }
 // still opens the right transcript after the next rewind.
 function shareId(m) { return isMultiRecord(m) ? conversationId(m) : (m ? m.id : ''); }
 
+// How a file follows the one before it, as the app recorded it. Neutral on purpose: a "rewind"
+// usually dropped one message, not the file before it, and the record does not say who acted.
 const RECORD_RELATION_LABELS = {
-  rewind: 'Rewound from the previous record',
-  continuation: 'Continued from the previous record',
-  'compaction-continuation': 'Continued after a compaction',
+  rewind: 'New file · the app recorded a rewind',
+  continuation: 'New file · the app recorded a continuation',
+  'compaction-continuation': 'New file · after a compaction',
 };
 function recordRelationLabel(relation) {
-  return RECORD_RELATION_LABELS[relation] || (relation ? String(relation) : 'First record');
+  return RECORD_RELATION_LABELS[relation] || (relation ? String(relation) : 'First file');
 }
 function shortId(id) {
   const text = String(id || '');
   return text.length > 12 ? text.slice(0, 8) + '…' : text;
+}
+
+// ---------- Conversation window ----------
+// A Claude conversation the app saved as several files reads as one stream. The server tags
+// every turn of a member file -- window_role `inherited` (an earlier file already holds it; it
+// names that file in window_origin) or `not_carried` (the next file did not carry it on) -- and
+// /window lists the files and the seams between them. This code only displays those tags; it
+// never re-derives them (sources/claude_window.py).
+let _convWin = null;
+
+function convWindowState(data) {
+  const cid = data.conversation_id || data.id;
+  if (!_convWin || _convWin.cid !== cid) {
+    _convWin = {cid, manifest: null, failed: false, pending: null, files: new Map(),
+                from: null, current: null, meta: null, loading: false, onScreen: null, onScreenMeta: null};
+  }
+  return _convWin;
+}
+
+function windowDate(iso, withTime = true) {
+  const d = iso ? new Date(iso) : null;
+  if (!d || isNaN(d)) return '?';
+  return d.toLocaleString('en-US', withTime
+    ? {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false}
+    : {month: 'short', day: 'numeric'});
+}
+
+function windowDays(a, b) {
+  const ms = new Date(b) - new Date(a);
+  return Number.isFinite(ms) ? Math.max(1, Math.round(ms / 864e5)) : '?';
+}
+
+function windowRelationPhrase(relation) {
+  return {rewind: 'the app recorded a rewind', continuation: 'the app recorded a continuation',
+          'compaction-continuation': 'it continued after a compaction'}[relation] || 'the app recorded no reason';
+}
+
+// What a seam between two files means, in plain words. Window.describe_seam on the server says
+// the same for the exports and the CLI.
+function windowSeamText(seam, toPart) {
+  const title = `Continued in a new file · ${windowDate(toPart?.first_ts)} · ${windowRelationPhrase(seam.relation)}`;
+  let detail;
+  if (!seam.proven) detail = 'The two files share no record, so nothing is hidden or claimed here.';
+  else if (!seam.not_carried_rows) detail = 'Everything before this point was carried into the new file.';
+  else {
+    const n = seam.not_carried_user_turns;
+    const what = n === 1 ? 'Your last message here was' : n > 1 ? `Your last ${n} messages here were` : 'The last records here were';
+    detail = seam.resent
+      ? `${what} not carried into the new file; it was sent again, almost unchanged, at its start.`
+      : `${what} not carried into the new file.` + (seam.has_reply ? ' Claude had already started on it.' : '');
+  }
+  return {title, detail};
+}
+
+function windowRailSeam(seam) {
+  const n = seam?.not_carried_user_turns || 0;
+  if (!seam?.proven || !n) return '↻ new file';
+  return seam.resent ? `↶ new file · ${n} sent again` : `↶ new file · ${n} not carried`;
+}
+
+// What "Copy file list" puts on the clipboard: every file in order, and how to read them.
+function windowFileListText(manifest) {
+  const t = manifest.totals;
+  const lines = [`This Claude conversation was saved as ${t.parts} files, oldest first (${t.user_turns} user messages, ${t.first_ts || '?'} to ${t.last_ts || '?'}):`];
+  for (const p of manifest.parts) {
+    lines.push(`F${p.index}${p.is_current ? ' (current)' : ''}: ${p.path}`);
+    lines.push(`    ${p.first_ts || '?'} to ${p.last_ts || '?'} · ${p.user_turns} user messages`);
+  }
+  lines.push('Each file opens with a copy of rows from the files before it: skip a row whose uuid you have already read. Where a file stops, its last rows may not have been carried into the next file.');
+  lines.push(`With the session-logbook skill, read the whole conversation at once: context ${manifest.conversation_id}`);
+  return lines.join('\n');
+}
+
+// The user turns navigation steps through: a turn folded aside (repeated from a file that is not
+// on screen, or not carried into the next file) is not a stop.
+function convNavUsers(body) {
+  return [...body.querySelectorAll('.conv-user')].filter(el => !el.closest('.conv-aside'));
+}
+
+// Consecutive tool turns share one group; everything else renders as its own turn.
+function convTurnsHtml(turns) {
+  const grouped = [];
+  for (const turn of turns) {
+    if (turn.type === 'tool') {
+      const last = grouped[grouped.length - 1];
+      if (last && last._group) last.tools.push(turn);
+      else grouped.push({ _group: true, tools: [turn] });
+    } else {
+      grouped.push(turn);
+    }
+  }
+  return grouped.map(item => item._group
+    ? `<div class="conv-tools">${item.tools.map(renderConvTool).join('')}</div>`
+    : renderConvTurn(item)).join('');
+}
+
+// One file's turns. A repeated turn is left out when the file that holds it is on screen above,
+// and folded with a count when it is not. `not_carried` turns are returned apart for the seam.
+function windowPartHtml(partData, k, firstOnScreen) {
+  const segments = [], tail = [];
+  let sawOwn = false;
+  const push = (kind, turn) => {
+    const last = segments[segments.length - 1];
+    if (last && last.kind === kind) last.turns.push(turn);
+    else segments.push({kind, turns: [turn], late: sawOwn});
+  };
+  for (const turn of partData.turns) {
+    if (turn.window_role === 'not_carried') { tail.push(turn); continue; }
+    if (turn.window_role === 'inherited') {
+      const origin = turn.window_origin;
+      push(Number.isInteger(origin) && origin - 1 >= firstOnScreen && origin - 1 < k ? 'hidden' : 'fold', turn);
+      continue;
+    }
+    sawOwn = true;
+    push('own', turn);
+  }
+  let html = `<div class="conv-part" id="conv-part-${k + 1}" data-part="${k + 1}">`;
+  for (const seg of segments) {
+    if (seg.kind === 'own') html += convTurnsHtml(seg.turns);
+    else if (seg.kind === 'fold') html += `<details class="conv-aside"><summary>${seg.turns.length} entries repeated from earlier files that are not on screen · show</summary>${convTurnsHtml(seg.turns)}</details>`;
+    else if (seg.late) html += `<div class="conv-window-start">${seg.turns.length} entries repeated from an earlier file are not shown again</div>`;
+  }
+  return {html: html + '</div>', tail};
+}
+
+function windowSeamHtml(manifest, k, tail) {
+  const seam = manifest?.seams?.[k];
+  const tailHtml = tail.length ? `<details class="conv-aside"><summary>Show what was not carried over</summary>${convTurnsHtml(tail)}</details>` : '';
+  if (!seam) return `<div class="conv-seam" id="conv-seam-${k + 2}"><div class="conv-seam-title">Continued in a new file</div>${tailHtml}</div>`;
+  const {title, detail} = windowSeamText(seam, manifest.parts[k + 1]);
+  const repeated = seam.repeated_rows
+    ? `<div class="conv-seam-note">The new file opened with a copy of ${seam.repeated_rows} earlier records; each is shown once.</div>` : '';
+  return `<div class="conv-seam" id="conv-seam-${k + 2}"><div class="conv-seam-title">${escapeHtml(title)}</div><div>${escapeHtml(detail)}</div>${tailHtml}${repeated}</div>`;
+}
+
+// The stream: [load earlier] + every loaded file oldest first, a seam card between files.
+// An earlier file opened on its own shows only itself, its repeated opening and its tail folded.
+function windowBodyHtml(win, data, stream) {
+  const m = win.manifest;
+  const n = data.window.parts;
+  if (!stream) {
+    const k = data.window.part - 1;
+    const part = windowPartHtml(data, k, k);
+    const tail = part.tail.length
+      ? `<details class="conv-aside"><summary>Not carried into the next file · show</summary>${convTurnsHtml(part.tail)}</details>` : '';
+    return part.html + tail;
+  }
+  const current = n - 1;
+  const from = Math.min(win.from ?? current, current);
+  let html = '';
+  if (from > 0) {
+    const prev = m?.parts?.[from - 1];
+    html += `<button class="conv-load-earlier" id="conv-load-earlier">${prev
+      ? `↑ Load the earlier file ${from} of ${n}: ${escapeHtml(windowDate(prev.first_ts, false))} → ${escapeHtml(windowDate(prev.last_ts, false))} · ${prev.user_turns} user messages`
+      : '↑ Load the earlier files'}</button>`;
+  } else {
+    html += `<div class="conv-window-start">Start of the conversation · ${escapeHtml(windowDate(m?.parts?.[0]?.first_ts))}</div>`;
+  }
+  for (let k = from; k <= current; k++) {
+    const partData = k === current ? data : win.files.get(m?.parts?.[k]?.id);
+    if (!partData) continue;
+    const part = windowPartHtml(partData, k, from);
+    html += part.html;
+    if (k < current) html += windowSeamHtml(m, k, part.tail);
+  }
+  return html;
+}
+
+// Re-render what is on screen, keeping the reader's distance from the bottom: loading an
+// earlier file adds content above, and the lines being read must not move.
+function rerenderWindow() {
+  const win = _convWin;
+  if (!win || !win.onScreen || !$conv) return;
+  const body = $conv.querySelector('.conv-body');
+  const fromBottom = body ? body.scrollHeight - body.scrollTop : 0;
+  renderConv(win.onScreen, win.onScreenMeta);
+  const after = $conv.querySelector('.conv-body');
+  if (after) after.scrollTop = after.scrollHeight - fromBottom;
+}
+
+// Load earlier files down to `k` (0-based), one request each, then draw once.
+async function windowLoadEarlier(k) {
+  const win = _convWin;
+  if (!win || !win.manifest || win.loading || win.from == null || k >= win.from) return;
+  const generation = _convLiveGeneration;
+  win.loading = true;
+  const button = $conv?.querySelector('#conv-load-earlier');
+  if (button) { button.disabled = true; button.textContent = 'Loading the earlier file…'; }
+  try {
+    for (let i = win.from - 1; i >= Math.max(0, k); i--) {
+      const id = win.manifest.parts[i].id;
+      if (!win.files.has(id)) {
+        const res = await fetch(`/api/sessions/${encodeURIComponent(id)}/conversation`);
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        win.files.set(id, await res.json());
+      }
+      if (generation !== _convLiveGeneration || _convWin !== win) return;
+      win.from = i;
+    }
+  } catch (err) {
+    toast(`Couldn't load the earlier file: ${err.message}`);
+  } finally {
+    win.loading = false;
+  }
+  if (generation === _convLiveGeneration && _convWin === win) rerenderWindow();
+}
+
+// Jump to a file (0-based) in the stream, loading the files above it first.
+async function windowJump(k) {
+  const win = _convWin;
+  if (!win) return;
+  if (win.from != null && k < win.from) await windowLoadEarlier(k);
+  const target = $conv?.querySelector(k > 0 ? `#conv-seam-${k + 1}` : '#conv-part-1')
+    || $conv?.querySelector(`#conv-part-${k + 1}`);
+  const body = $conv?.querySelector('.conv-body');
+  if (target && body) body.scrollTop = target.offsetTop - body.offsetTop - 12;
+}
+
+// Open the whole conversation as a stream, positioned at file `k` (0-based).
+function windowOpenStream(cid, k) {
+  if (_convStandalone) location.assign(`/?session=${encodeURIComponent(cid)}&part=${k + 1}`);
+  else openConversation(cid, {windowPart: k});
+}
+
+// The file timeline beside the stream. It appears once the file list has arrived.
+function renderWindowRail(win, data, stream) {
+  const body = $conv?.querySelector('.conv-body');
+  const m = win?.manifest;
+  if (!body || !m || !body.parentElement) return;
+  let main = body.parentElement.classList.contains('conv-main') ? body.parentElement : null;
+  if (!main) {
+    main = document.createElement('div');
+    main.className = 'conv-main';
+    body.parentElement.insertBefore(main, body);
+    main.appendChild(body);
+  }
+  let rail = main.querySelector('.conv-rail');
+  if (!rail) {
+    rail = document.createElement('nav');
+    rail.className = 'conv-rail';
+    rail.setAttribute('aria-label', 'Files in this conversation');
+    main.insertBefore(rail, body);
+  }
+  const max = Math.max(1, ...m.parts.map(p => p.user_turns));
+  const current = m.parts.length - 1;
+  const from = stream ? Math.min(win.from ?? current, current) : null;
+  rail.innerHTML = `<div class="conv-rail-title">Files in this conversation</div><div class="conv-rail-sub">${m.parts.length} files · click one to jump there</div>` +
+    m.parts.map((p, k) => `${k > 0 ? `<div class="conv-rail-seam">${escapeHtml(windowRailSeam(m.seams[k - 1]))}</div>` : ''}<button class="conv-rail-file${(stream ? k >= from : k === data.window.part - 1) ? '' : ' unloaded'}${!stream && k === data.window.part - 1 ? ' active' : ''}" data-rail-part="${k}" title="${escapeHtml(p.id)}"><div class="conv-rail-dates">${escapeHtml(windowDate(p.first_ts, false))} → ${escapeHtml(windowDate(p.last_ts, false))}${p.is_current ? ' · latest' : ''}</div><div class="conv-rail-count">${p.user_turns} user messages<span class="conv-rail-copy" data-rail-copy="${k}" title="Copy this file's path">copy path</span></div><div class="conv-rail-bar" style="width:${Math.max(6, Math.round(100 * p.user_turns / max))}%"></div></button>`).join('');
+  rail.querySelectorAll('[data-rail-copy]').forEach(el => el.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const p = m.parts[Number(el.dataset.railCopy)];
+    navigator.clipboard.writeText(p.path).then(() => toast(`Copied the path of file ${p.index}`), () => toast('Copy failed'));
+  }));
+  rail.querySelectorAll('[data-rail-part]').forEach(el => el.addEventListener('click', () => {
+    const k = Number(el.dataset.railPart);
+    if (stream) windowJump(k);
+    else windowOpenStream(m.conversation_id || data.conversation_id, k);
+  }));
+  if (stream) {
+    // The timeline marks the file at the top of the view.
+    body._windowRailMark = () => {
+      body._windowRailRaf = 0;
+      const top = body.getBoundingClientRect().top + 120;
+      let active = from;
+      body.querySelectorAll('.conv-part').forEach(el => { if (el.getBoundingClientRect().top <= top) active = Number(el.dataset.part) - 1; });
+      rail.querySelectorAll('[data-rail-part]').forEach(el => el.classList.toggle('active', Number(el.dataset.railPart) === active));
+    };
+    if (!body._windowRailBound) {
+      // One listener per body element; each render swaps in the function it calls.
+      body._windowRailBound = true;
+      body.addEventListener('scroll', () => {
+        if (body._windowRailMark && !body._windowRailRaf) body._windowRailRaf = requestAnimationFrame(body._windowRailMark);
+      }, {passive: true});
+    }
+    body._windowRailMark();
+  }
 }
 
 // Column width bounds and default value
@@ -3718,8 +4028,10 @@ function renderCard(m) {
   const matchBlock = matchSnippets && matchSnippets.length > 0
     ? `<div class="search-matches">${matchSnippets.map(s => {
         const role = s.role ? `<span class="search-match-role">${escapeHtml(s.role)}</span>` : '';
+        const files = conversationRecords(m);
+        const fileIndex = files.findIndex(r => r.id === s.record_id);
         const record = s.from_older_record
-          ? `<span class="search-match-record" title="Matched in earlier record ${escapeHtml(s.record_id || '')}">EARLIER RECORD ${escapeHtml(shortId(s.record_id))}</span>`
+          ? `<span class="search-match-record" title="Matched in an earlier file of this conversation: ${escapeHtml(s.record_id || '')}">${fileIndex >= 0 ? `FILE ${fileIndex + 1} OF ${files.length}` : `EARLIER FILE ${escapeHtml(shortId(s.record_id))}`}</span>`
           : '';
         return `<div class="search-match">${record}${role}${highlightTerms(escapeHtml(s.text), state.q)}</div>`;
       }).join('')}</div>`
@@ -3786,11 +4098,11 @@ function renderCard(m) {
   // how it follows the one before it, and each still openable at its own id.
   const records = conversationRecords(m);
   const recordsBlock = records.length > 1
-    ? `<details class="card-records" data-act="records"><summary>${records.length} records in this conversation</summary>${
-        records.map(r => {
-          // Every record says how it follows the one before it; the current one is also marked,
-          // because that is the transcript still being written to.
-          const label = recordRelationLabel(r.relation) + (r.is_current ? ' · current' : '');
+    ? `<details class="card-records" data-act="records"><summary>Saved as ${records.length} files · opens as one conversation</summary>${
+        records.map((r, i) => {
+          // Every file says how it follows the one before it, as the app recorded it; the current
+          // one is also marked, because that is the file still being written to.
+          const label = `File ${i + 1}` + (i ? ` · ${windowRelationPhrase(r.relation)}` : '') + (r.is_current ? ' · current' : '');
           const cls = r.is_current ? 'card-records-relation card-records-current' : 'card-records-relation';
           return `<div class="card-records-row"><span class="${cls}">${escapeHtml(label)}</span> · <a href="/?session=${encodeURIComponent(r.id)}" target="_blank" rel="noopener" title="${escapeHtml(r.id)}">${escapeHtml(r.id)}</a></div>`;
         }).join('')
@@ -4389,6 +4701,7 @@ function ensureConvOverlay() {
 function openConversation(sessionId, opts = {}) {
   ensureConvOverlay();
   stopConvLive();
+  _convWin = null;  // a fresh open starts at the latest file again
   const generation = _convLiveGeneration;
   _convStandalone = !!opts.standalone;
   _convIncludeRewound = !!opts.includeRewound;
@@ -4428,6 +4741,19 @@ function openConversation(sessionId, opts = {}) {
       renderConv(data, meta);
       if (opts.forkStart) jumpToFork(data);
       else if (opts.message) jumpToUserMessage(data.requested_user_index, 'The previewed message is no longer available');
+      else if (data.window && data.window.part === data.window.parts && !data.include_rewound) {
+        // A conversation saved as several files opens where it stands now, at its latest
+        // message; scrolling up reads back through the earlier files.
+        const body = $conv.querySelector('.conv-body');
+        if (Number.isInteger(opts.windowPart)) {
+          const waitForList = () => {
+            if (generation !== _convLiveGeneration) return;
+            if (_convWin?.manifest) windowJump(opts.windowPart);
+            else if (_convWin && !_convWin.failed) setTimeout(waitForList, 150);
+          };
+          waitForList();
+        } else if (body) body.scrollTop = body.scrollHeight;
+      }
       // Both the overlay and standalone reader follow the open session.
       startConvLive(sessionId, data.fingerprint, data);
     })
@@ -4898,6 +5224,32 @@ function renderConv(data, meta) {
   const archiveClass = stateMeta?.archived ? '' : 'btn-danger';
   const archiveIcon = stateMeta?.archived ? ICONS.unarchive : ICONS.archive;
   const humanConfirmed = Boolean(stateMeta?.human_confirmed ?? data.human_confirmed);
+  // A Claude conversation the app saved as several files. Its current file is the bottom of one
+  // stream that reaches back file by file; an earlier file opened on its own (a record link)
+  // keeps exactly its own content, with the window around it. See the Conversation window block.
+  const win = (data.window && data.window.parts > 1 && !data.include_rewound) ? convWindowState(data) : null;
+  const winStream = !!win && data.window.part === data.window.parts;
+  if (win) {
+    win.onScreen = data;
+    win.onScreenMeta = meta;
+    if (winStream) {
+      win.current = data;
+      win.meta = meta;
+      if (win.from == null) win.from = data.window.part - 1;
+    }
+    if (!win.manifest && !win.pending && !win.failed) {
+      const generation = _convLiveGeneration;
+      win.pending = fetch(`/api/sessions/${encodeURIComponent(data.id)}/window`)
+        .then(r => r.ok ? r.json() : null)
+        .catch(() => null)
+        .then(manifest => {
+          win.pending = null;
+          if (!manifest) { win.failed = true; return; }
+          win.manifest = manifest;
+          if (generation === _convLiveGeneration && _convWin === win) rerenderWindow();
+        });
+    }
+  }
   // Raw toggle: shown in all modes (including standalone), independent of meta. Highlighted accent when active.
   // A view toggle, not an export: it sits after the state buttons so the export menu is
   // not read as one of four ways to export.
@@ -4911,6 +5263,10 @@ function renderConv(data, meta) {
   const exportMenuHtml = data.include_rewound ? '' : `<div class="conv-export-wrap">
       <button class="btn conv-export-trigger" id="conv-export-trigger" aria-haspopup="true" aria-expanded="false" data-tooltip="Export this conversation">${ICONS.download}export<span class="conv-export-caret">${ICONS.chevronDown}</span></button>
       <div class="conv-export-menu" id="conv-export-menu" role="menu" hidden>
+        ${win ? `<div class="export-scope" role="radiogroup" aria-label="What to export">
+          <label><input type="radio" name="conv-export-scope" value="window" checked> Whole conversation (${data.window.parts} files)</label>
+          <label><input type="radio" name="conv-export-scope" value="record"> This file only</label>
+        </div>` : ''}
         <button class="conv-export-item" id="conv-export-web" role="menuitem">
           <span class="conv-export-item-title">${ICONS.externalLink}For a web or phone AI</span>
           <span class="conv-export-item-desc">Copies the session; long ones are shortened to fit a chat</span>
@@ -5043,8 +5399,16 @@ function renderConv(data, meta) {
       ? `This is an earlier record of a conversation that continued elsewhere. <a href="${currentUrl}">Open the current one</a>` : ''}${forkHtml}${!historicalView && (recordLinks || sameFileHistory)
     ? `<details><summary>${recordLinks ? `Records in this conversation (${convRecords.length})` : 'View earlier saved records'}</summary>${recordLinks}${sameFileHistory}</details>` : ''}</div>`;
   const pathBtnHtml = sourcePath
-    ? `<button class="conv-link-btn" data-copy-path="${escapeHtml(sourcePath)}" data-tooltip="${pathLabel}" aria-label="${pathLabel}">${ICONS.link}</button>`
+    ? `<button class="conv-link-btn" data-copy-path="${escapeHtml(sourcePath)}" data-tooltip="${win ? "Copy this file's path" : pathLabel}" aria-label="${win ? "Copy this file's path" : pathLabel}">${ICONS.link}</button>`
     : '';
+  // The window line: the whole conversation in one sentence, or where this file sits in it.
+  const winTotals = win?.manifest?.totals;
+  const windowHeadHtml = !win ? '' : (winStream
+    ? `<div class="conv-window-line">${winTotals
+        ? `Whole conversation: ${winTotals.user_turns} user messages over ${windowDays(winTotals.first_ts, winTotals.last_ts)} days (${escapeHtml(windowDate(winTotals.first_ts, false))} → ${escapeHtml(windowDate(winTotals.last_ts, false))}), saved as ${winTotals.parts} files. Scroll up to read the earlier files. <a id="conv-copy-file-list">Copy file list</a>`
+        : `Saved as ${data.window.parts} files · loading the file list…`}</div>`
+    : `<div class="conv-window-line">This is file ${data.window.part} of ${data.window.parts} of one conversation, shown on its own. <a id="conv-window-open">Read the whole conversation from here</a>${win.manifest ? ' · <a id="conv-copy-file-list">Copy file list</a>' : ''}</div>`)
+    + forkHtml + (sameFileHistory ? `<div class="conv-rewind">${sameFileHistory}</div>` : '');
   const detailHtml = `
     <div class="conv-detail">
       <span class="conv-sid-wrap"><span class="conv-copy-id" data-copy-id="${escapeHtml(data.id)}" data-tooltip="Click to copy session ID">${escapeHtml(data.id)}</span>${pathBtnHtml}</span>
@@ -5062,13 +5426,13 @@ function renderConv(data, meta) {
           <div class="conv-title" title="${escapeHtml(headTitle)}">${escapeHtml(headTitle)}</div>
         </div>
         ${subtitleHtml}
-        <div class="conv-meta">${userCount} msgs · ${toolTurns} tool calls · ${data.total_lines} ${data.source === 'devin' ? 'database nodes' : 'raw lines'}</div>
+        <div class="conv-meta">${win ? 'This file: ' : ''}${userCount} msgs · ${toolTurns} tool calls · ${data.total_lines} ${data.source === 'devin' ? 'database nodes' : 'raw lines'}</div>
         ${abandonedHtml}
         ${localMetadataHtml}
         ${noteHtml}
         ${codexForkHtml}
         ${codexSpawnHtml}
-        ${rewindHtml}
+        ${win ? windowHeadHtml : rewindHtml}
         ${data.context_complete === false ? `<details class="conv-meta"><summary role="alert">Conversation history is incomplete — some earlier context is unavailable.</summary><pre>${escapeHtml(JSON.stringify(data.history_issues || [], null, 2))}</pre></details>` : ''}
       </div>
       ${actionsHtml}
@@ -5181,12 +5545,17 @@ function renderConv(data, meta) {
 
   // Export actions. Loading feedback shows on the trigger (the menu is already closed).
   // Each fetch is checked so a server error surfaces as a toast instead of a silent no-op.
+  // In a window the menu says whether the export covers the whole conversation or this file.
+  function exportScope() {
+    return head.querySelector('input[name="conv-export-scope"]:checked')?.value || '';
+  }
   function exportFileName(kind) {
     const item = currentItemFor(data.id) || meta || {};
     const title = (item.display_title || data.display_title || item.custom_title || data.custom_title || '')
       .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
     const when = (item.activity_at_iso || item.mtime_iso || new Date().toISOString()).slice(0, 10);
-    return `${title || 'session'} ${when} ${String(data.id).slice(0, 8)}.${kind}.txt`;
+    const whole = exportScope() === 'window' ? ` all ${data.window.parts} files` : '';
+    return `${title || 'session'} ${when} ${String(data.id).slice(0, 8)}${whole}.${kind}.txt`;
   }
   function saveAsFile(text, name) {
     const objUrl = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
@@ -5210,7 +5579,10 @@ function renderConv(data, meta) {
     const orig = btn.innerHTML;
     btn.innerHTML = opts.icon + opts.loadingText;
     try {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(data.id)}/${opts.path}`);
+      const scope = exportScope();
+      const target = scope === 'window' ? (data.conversation_id || data.id) : data.id;
+      const query = scope ? `${opts.path.includes('?') ? '&' : '?'}scope=${scope}` : '';
+      const res = await fetch(`/api/sessions/${encodeURIComponent(target)}/${opts.path}${query}`);
       if (!res.ok) throw new Error(`server answered ${res.status}: ${(await res.text()).slice(0, 120)}`);
       const text = await res.text();
       const what = opts.describe(res, text);
@@ -5241,7 +5613,8 @@ function renderConv(data, meta) {
       const recent = res.headers.get('X-Handoff-Recent');
       return `a shortened version (${kb(text.length)} of ${kb(full)}; ${recent} kept word for word, earlier turns condensed)`;
     }
-    return `the whole session (${kb(text.length)})`;
+    const parts = parseInt(res.headers.get('X-Window-Parts') || '1', 10);
+    return parts > 1 ? `all ${parts} files of the conversation (${kb(text.length)})` : `the whole session (${kb(text.length)})`;
   }
   head.querySelector('#conv-export-web')?.addEventListener('click', () => {
     closeExportMenu();
@@ -5256,35 +5629,17 @@ function renderConv(data, meta) {
   head.querySelector('#conv-export-copy')?.addEventListener('click', () => {
     closeExportMenu();
     runExport({ icon: ICONS.copy, loadingText: 'copying…', path: 'transcript',
-                describe: (res, text) => `the full text (${kb(text.length)})`, fallbackKind: 'full-text' });
+                describe: (res, text) => `the full text${exportScope() === 'window' ? ` of all ${data.window.parts} files` : ''} (${kb(text.length)})`, fallbackKind: 'full-text' });
   });
 
-  // Merge consecutive tool turns into a tool-group
-  const grouped = [];
-  for (const turn of data.turns) {
-    if (turn.type === 'tool') {
-      const last = grouped[grouped.length - 1];
-      if (last && last._group) {
-        last.tools.push(turn);
-      } else {
-        grouped.push({ _group: true, tools: [turn] });
-      }
-    } else {
-      grouped.push(turn);
-    }
-  }
+  // Consecutive tool turns merge into one group (convTurnsHtml). In a window, the stream holds
+  // every loaded file with a seam card between files (windowBodyHtml).
+  body.innerHTML = (win ? windowBodyHtml(win, data, winStream) : convTurnsHtml(data.turns))
+    || '<div class="empty">— no conversation content —</div>';
 
-  const turnsHtml = grouped.map(item => {
-    if (item._group) {
-      return `<div class="conv-tools">${item.tools.map(renderConvTool).join('')}</div>`;
-    }
-    return renderConvTurn(item);
-  }).join('') || '<div class="empty">— no conversation content —</div>';
-
-  body.innerHTML = turnsHtml;
-
-  // Number user turns + add anchors (for navigation jumps)
-  body.querySelectorAll('.conv-user').forEach((el, i) => {
+  // Number user turns + add anchors (for navigation jumps). A turn folded aside -- repeated from
+  // a file not on screen, or not carried into the next file -- is not a stop for navigation.
+  convNavUsers(body).forEach((el, i) => {
     el.id = 'conv-user-' + i;
     el.dataset.userIndex = i;
   });
@@ -5327,6 +5682,27 @@ function renderConv(data, meta) {
   // Bind in-conversation find
   bindConvFind(body, head);
 
+  if (win) {
+    renderWindowRail(win, data, winStream);
+    head.querySelector('#conv-window-open')?.addEventListener('click', () =>
+      windowOpenStream(data.conversation_id || data.id, data.window.part - 1));
+    head.querySelector('#conv-copy-file-list')?.addEventListener('click', () => {
+      if (!win.manifest) return;
+      navigator.clipboard.writeText(windowFileListText(win.manifest))
+        .then(() => toast(`Copied the list of all ${win.manifest.parts.length} files`), () => toast('Copy failed'));
+    });
+    body.querySelector('#conv-load-earlier')?.addEventListener('click', () => windowLoadEarlier(win.from - 1));
+    if (winStream && !body._windowWheelBound) {
+      // Scrolling up past the top of the stream loads the file before it.
+      body._windowWheelBound = true;
+      body.addEventListener('wheel', (e) => {
+        const w = _convWin;
+        if (e.deltaY < 0 && body.scrollTop <= 0 && w && w.manifest && !w.loading && w.from > 0
+            && body.querySelector('#conv-load-earlier')) windowLoadEarlier(w.from - 1);
+      }, {passive: true});
+    }
+  }
+
   // standalone: set page title so the browser tab shows it
   if (_convStandalone) {
     document.title = (data.display_title || data.custom_title || data.project_path || data.id) + ' · Sessions';
@@ -5335,7 +5711,7 @@ function renderConv(data, meta) {
 
 // User-msg navigation: scroll tracks active, prev/next/goto jump
 function bindConvNav(body, head) {
-  const userTurns = [...body.querySelectorAll('.conv-user')];
+  const userTurns = convNavUsers(body);
   const total = userTurns.length;
   const $cur = head.querySelector('.conv-nav-pos .cur');
   const $tot = head.querySelector('.conv-nav-pos .tot');
@@ -6413,10 +6789,11 @@ function noticeConversationMoved(data) {
   const current = data.conversation_current_id || data.id;
   const stillCurrent = current === data.id;
   if (_convLiveWasCurrent && !stillCurrent) {
-    toast('This conversation continued in a new record', {
-      action: {label: 'Open it', fn: () => {
-        if (_convStandalone) location.href = `/?session=${encodeURIComponent(current)}`;
-        else openConversation(current);
+    toast('This conversation continued in a new file', {
+      action: {label: 'Show it', fn: () => {
+        const target = data.conversation_id || current;
+        if (_convStandalone) location.href = `/?session=${encodeURIComponent(target)}`;
+        else openConversation(target);
       }},
     });
   }
@@ -6520,7 +6897,9 @@ applyColLeftPct();
   const sid = query.get('session');
   if (sid) {
     document.body.classList.add('standalone');
-    openConversation(sid, {standalone: true, forkStart: query.get('fork') === '1', message: query.get('message'), includeRewound: query.get('include_rewound') === '1'});  // starts the single-session live loop once loaded
+    const part = parseInt(query.get('part') || '', 10);
+    openConversation(sid, {standalone: true, forkStart: query.get('fork') === '1', message: query.get('message'), includeRewound: query.get('include_rewound') === '1',
+                           windowPart: Number.isInteger(part) && part > 0 ? part - 1 : undefined});  // starts the single-session live loop once loaded
   } else {
     if (state.q) startSearch(state.q);
     else load();

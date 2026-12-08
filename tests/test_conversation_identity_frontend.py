@@ -97,7 +97,7 @@ class ConversationIdentityFrontendStaticTests(unittest.TestCase):
     def test_live_follow_offers_the_new_current_record(self):
         html = _index_html()
         self.assertIn("function noticeConversationMoved(data)", html)
-        self.assertIn("This conversation continued in a new record", html)
+        self.assertIn("This conversation continued in a new file", html)
         self.assertIn("noticeConversationMoved(data);", html)
 
     def test_rows_abandoned_by_an_in_file_rewind_are_counted_out_loud(self):
@@ -144,7 +144,8 @@ class ConversationIdentityFrontendStaticTests(unittest.TestCase):
         self.assertNotIn("conv-user", block)
         self.assertIn("Queued input", block)
         # j/k navigation and the message counter both key on the user class / type only.
-        self.assertIn("const userTurns = [...body.querySelectorAll('.conv-user')];", html)
+        self.assertIn("const userTurns = convNavUsers(body);", html)
+        self.assertIn("return [...body.querySelectorAll('.conv-user')].filter(el => !el.closest('.conv-aside'));", html)
         self.assertIn("data.turns.filter(t => t.type === 'user').length", html)
         # Search buckets the new rows with the assistant side, via the shared class.
         self.assertIn("'conv-system-event',", html)

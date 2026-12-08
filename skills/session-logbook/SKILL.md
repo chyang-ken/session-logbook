@@ -33,6 +33,10 @@ python3 scripts/session_logbook.py <command> ...
   URL with `?session=<id>`), extract the bare ID first and pass that as `<target>`.
 - **Known Session handed to this Agent:** run `context <ID-or-path>`. Read the anchored
   transcript as context. Expand only necessary `[L#]` evidence with `evidence`.
+- **A conversation that spans several files** (`conversation_parts` above 1 in `recent`,
+  `search` or `status`, or a `# WINDOW_PART:` line in `context`): to absorb all of it, run
+  `context <conversation_id>`. That reads the whole window in one reply; a record id reads one
+  file only. See "Conversations saved as several files" below.
 - **Only the end of a Session (catching up, not absorbing):** add `--last-turns N` to
   `context`, or `--from-turn U13` to resume reading at a turn already seen. Both are bounded
   by the `[U#]` the transcript prints, and the reply reports `TURN_SLICE` and
@@ -52,7 +56,8 @@ python3 scripts/session_logbook.py <command> ...
   that keep no per-message time report `last_user_at_iso: null` and rank by activity.
   A rewind or a resume mints a new record for the same conversation, so each row is a
   conversation's **current** record; `conversation_id` names the conversation, and `id`
-  stays the record id every other command takes.
+  stays the record id every other command takes. `conversation_parts` says how many files
+  the conversation spans; above 1, `context <conversation_id>` reads them all.
 - **Unknown Session:** run `search`, show a small candidate set when ambiguous, then use the
   selected ID with `context`. Do not load candidate transcripts during discovery.
 - **Follow or monitor:** first record `NEXT_CURSOR` from `context`; later run
@@ -303,6 +308,31 @@ number came from: it returns the full selected branch and says
 `# DELTA_NOT_APPLIED: …` instead of counting the line against a transcript it may not belong
 to. Targeting the record id directly needs nothing extra.
 
+## Conversations saved as several files
+
+A Claude Desktop rewind or resume, and some compactions, start a new file for what a person
+experiences as one conversation. Each new file opens with a copy of rows from the files before
+it, and the file before can end with a few rows the new one did not carry over (usually one
+message, often sent again almost unchanged). Logbook reads such a conversation as one window:
+
+- `context <conversation_id>` (no cursor) returns every file once, oldest first. The header
+  lists each file as `F1`…`Fn` with its record id, path, time range and `[U#]` range, then one
+  `# SEAM:` line per boundary saying what the next file did not carry over and where
+  (`F2 L26120-L26141`). `# READ_SCOPE: whole conversation` marks the reply.
+- `[U#]` counts user turns across the whole window, so `--from-turn` and `--last-turns` work
+  across files. A turn banner ends `· F<k>`: an `[L#]` under it is a line of file F<k>. A row
+  written `[F<k>:L#]` names its own file because it sits under another file's banner.
+- To expand an anchor, pass that file's record id (from its `# FILE F<k>:` line) to
+  `evidence --line N`. The copy a file opens with and the rows a file did not carry over are
+  not in the body; the `# SEAM:` lines give their line ranges, readable with `evidence`.
+- `NEXT_CURSOR` and `CURSOR_SOURCE_PATH` still name the **current** record: new activity only
+  lands there, so continue with `follow <current record id> --cursor-line N` as before.
+  `follow`, `observe`, `--delta` and any cursor always read one record.
+- `context <conversation_id> --current-record` reads only the current file. `context <record
+  id>` reads exactly that file and prints `# WINDOW_PART: this transcript is F<k> of <n> …`.
+- `--handoff` fits the whole window with the same rules; the `# FILE` lines stay in the
+  header, so a cut is still traceable to its file.
+
 ## Claude Desktop copied history and explicit target changes
 
 `locate`, `status`, and `observe` report `source_files`, compaction anchors, and
@@ -312,10 +342,11 @@ remain independent. Titles, timestamps, Bridge IDs, and shared prefixes are not
 permission to migrate a supervisor's target. A user's confirmation of a predecessor
 relationship belongs to the caller's task context, not a global inferred rule.
 
-The selected file already contains its inherited records. Context, the web reader,
-and exports render that copy once; they do not concatenate related files. Use each
-related path with `context` or `evidence` to inspect earlier raw history or a branch
-not retained by the selected file. Compaction metadata is evidence of compaction,
+The selected file already contains its inherited records, and a record id still reads
+exactly that file. Files are joined only for a conversation `session_identity` already
+grouped from the Desktop's own records (see the section above); shared UUIDs between
+unrelated files never join them. Use each related path with `context` or `evidence` to
+inspect earlier raw history or a branch not retained by the selected file. Compaction metadata is evidence of compaction,
 not a claim that the original pre-compaction conversation has been reconstructed.
 Search keeps both session identities and their source-qualified evidence available.
 
