@@ -594,6 +594,9 @@ def search_sessions(
             # says which conversation that evidence belongs to.
             "conversation_id": (conversations().get(item.get("id")) or {}
                                 ).get("conversation_id", item.get("id")),
+            # More than 1: read the whole conversation with `context <conversation_id>`.
+            "conversation_parts": len((conversations().get(item.get("id")) or {}
+                                       ).get("conversation_records") or []) or 1,
             "slug": item.get("slug"),
             "source": item["source"],
             "project_path": item.get("project_path"),
@@ -741,6 +744,9 @@ def recent_sessions(
             # The record id above is what every other command takes. The conversation id
             # only says which conversation this record is the current member of.
             "conversation_id": facts.get("conversation_id", item.get("id")),
+            # More than 1: the conversation continued across files; `context <conversation_id>`
+            # reads all of them as one window, `context <id>` this file only.
+            "conversation_parts": len(facts.get("conversation_records") or []) or 1,
             "source": item["source"],
             "title": " ".join(str(title).split())[:100],
             "project_path": item.get("project_path"),
@@ -1189,6 +1195,7 @@ def render_context(path: Path, after_line: int = 0, historical_terminal: bool = 
         f"# CONVERSATION_RECORDS: {records}  (* = current; this transcript is SESSION_ID only)",
         *([f"# RESOLVED_FROM_CONVERSATION: {facts['resolution_note']}"]
           if facts.get("resolution_note") else []),
+        *_window_part_note(item, facts),
         f"# PROJECT: {item.get('project_path') or ''}",
         f"# INPUT_CURSOR: {input_cursor if str(input_cursor).startswith('cx1:') else 'L' + str(input_cursor)}",
         f"# SOURCE_CHANGED: {str(changed).lower()}",
@@ -1234,6 +1241,75 @@ def render_context(path: Path, after_line: int = 0, historical_terminal: bool = 
         "# A quiet file is not proof that its Agent is still running or has finished.",
     ])
     return header + "\n" + observation + "\n\n" + (body or "[NO NEW RENDERED CONTENT]")
+
+
+def _window_part_note(item: dict, facts: dict) -> list:
+    """One header line naming this file's place in a conversation saved as several files."""
+    records = facts.get("conversation_records") or []
+    if len(records) < 2 or item.get("source") != "claude":
+        return []
+    index = next((i for i, record in enumerate(records) if record["id"] == item.get("id")), None)
+    if index is None:
+        return []
+    return [f"# WINDOW_PART: this transcript is F{index + 1} of {len(records)} files of conversation "
+            f"{facts.get('conversation_id')}; read the whole conversation with: "
+            f"context {item.get('id')} --whole-conversation"]
+
+
+def wants_whole_window(args, target) -> bool:
+    """Whether `context` reads the whole window of a conversation saved as several files.
+
+    `--whole-conversation` asks for it with any id of the conversation. Without it, only an id
+    that names a conversation and no record does: a record id always reads exactly that record.
+    A cursor or `--current-record` keeps the read on one record.
+    """
+    if getattr(args, "command", None) != "context" or getattr(args, "current_record", False):
+        return False
+    if str(getattr(args, "after_line", 0) or 0) not in ("0", "L0") or getattr(args, "cursor_source_path", None):
+        return False
+    if not target:
+        return False
+    if not getattr(args, "whole_conversation", False) and (
+            server.conversation_index().get(target) in (None, target)
+            or server.conversation_for_record(target)):
+        return False
+    return server.conversation_window(target)[0] is not None
+
+
+def render_window_context(target: str, first_turn=None, last_turns=None) -> str:
+    """The whole conversation a window id names: every file once, in order, one [U#] numbering.
+
+    The cursor lines still describe the current record, because new activity only lands
+    there: a caller that goes on to `follow` keeps the contract it has always had.
+    """
+    window, facts, _ = server.conversation_window(target)
+    conversation_id = (facts or {}).get("conversation_id") or target
+    current = window.parts[-1]
+    current_path = Path(current["path"])
+    item = session_metadata(current_path)
+    body = window.render_anchored()
+    body, turn_notes = anchored_transcript.slice_from_turn(body, first_turn, last_turns)
+    total_lines = claude_history.summary(current_path)["physical_lines"]
+    n = len(window.parts)
+    observation = "\n".join([
+        f"# SESSION_ID: {current['id']}",
+        f"# CONVERSATION_ID: {conversation_id}",
+        f"# READ_SCOPE: whole conversation, {n} files (F1-F{n}); F{n} is the current record. "
+        "Add --current-record to read only that file.",
+        f"# PROJECT: {item.get('project_path') or ''}",
+        "# INPUT_CURSOR: L0",
+        "# SOURCE_CHANGED: false",
+        *turn_notes,
+        "# REPEATED_CURSOR_LINE: none",
+        f"# NEXT_CURSOR: L{total_lines}",
+        f"# CURSOR_SOURCE_PATH: {current_path.resolve()}",
+        f"# NEXT_LINE: L{total_lines}",
+        f"# RETURNED_CONTENT: {'yes' if body.strip() else 'no'}",
+        f"# EXPLICIT_TERMINAL: {_observed_terminal(item)}",
+        f"# NEXT_CURSOR is a line of F{n} ({current['id']}); follow that record id with it.",
+        "# A quiet file is not proof that its Agent is still running or has finished.",
+    ])
+    return window.header(conversation_id) + "\n" + observation + "\n\n" + (body or "[NO NEW RENDERED CONTENT]")
 
 
 def read_evidence(path: Path, line: int, context: int = 1, max_chars: int = 12_000) -> str:
@@ -1310,6 +1386,7 @@ def status_for(path: Path) -> dict:
         "parent_session_id": item["parent_session_id"],
         "liveness": "unknown",
         **facts,
+        "conversation_parts": len(facts.get("conversation_records") or []) or 1,
         "runtime_observations": runtime_events.read(item["source"], item.get("id")),
         # Runtime events are written by the clients themselves, under ids Logbook does not
         # mint. They are unioned at read time and never re-keyed, so each superseded record
@@ -1390,6 +1467,13 @@ def build_parser():
                        help="start at this human turn, spelled as the transcript prints it (U13 or 13)")
     turns.add_argument("--last-turns", type=int, metavar="N",
                        help="keep only the last N human turns and everything after them")
+    scope = context.add_mutually_exclusive_group()
+    scope.add_argument("--current-record", action="store_true",
+                       help="for a conversation id whose conversation spans several files, read "
+                            "only its current file (the default reads the whole conversation)")
+    scope.add_argument("--whole-conversation", action="store_true",
+                       help="read every file of the conversation this id belongs to as one "
+                            "window; works with a record id or a conversation id")
     context.add_argument("--handoff", action="store_true",
                          help="fit the snapshot into --budget characters for a handoff: recent "
                               "turns verbatim, earlier turns reduced to the user's words and each "
@@ -1535,6 +1619,10 @@ def main(argv=None) -> int:
                                 context_complete=history['complete'], history_issues=history['issues'])
             if metadata['source'] == 'claude':
                 metadata.update(claude_history.describe(path))
+                window, window_facts, index = server.conversation_window(metadata.get("id"))
+                if window is not None:
+                    metadata["window"] = window.manifest((window_facts or {}).get("conversation_id"))
+                    metadata["window"]["addressed_part"] = index + 1
             _print_json(metadata)
         elif args.command in {"context", "follow"}:
             # `follow` shares this branch but takes no turn options: its cursor is a
@@ -1542,14 +1630,18 @@ def main(argv=None) -> int:
             from_turn = getattr(args, "from_turn", None)
             if getattr(args, "budget", None) is not None and not getattr(args, "handoff", False):
                 raise ValueError("--budget only applies with --handoff")
-            snapshot = (render_context(path,
-                                 first_turn=(anchored_transcript.parse_turn_ref(from_turn)
-                                             if from_turn else None),
-                                 last_turns=getattr(args, "last_turns", None),
-                                 after_line=args.after_line,
-                                 cursor_source_path=args.cursor_source_path,
-                                 target=target,
-                                 delta=getattr(args, "delta", False)))
+            first_turn = anchored_transcript.parse_turn_ref(from_turn) if from_turn else None
+            if wants_whole_window(args, target):
+                snapshot = render_window_context(target, first_turn=first_turn,
+                                                 last_turns=getattr(args, "last_turns", None))
+            else:
+                snapshot = render_context(path,
+                                          first_turn=first_turn,
+                                          last_turns=getattr(args, "last_turns", None),
+                                          after_line=args.after_line,
+                                          cursor_source_path=args.cursor_source_path,
+                                          target=target,
+                                          delta=getattr(args, "delta", False))
             if getattr(args, "handoff", False):
                 snapshot, _ = handoff.fit(snapshot, args.budget or handoff.DEFAULT_BUDGET)
             print(snapshot)

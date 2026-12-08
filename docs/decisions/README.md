@@ -25,6 +25,10 @@ never seen the work can tell which record answers their question.
 
 ### Session identity — what counts as one conversation, and what counts as one turn
 
+- [`2026-12-08-whole-window-reading.md`](2026-12-08-whole-window-reading.md) — a conversation
+  saved as several files reads as one window in the reader, the exports, the handoff and CLI
+  `context`; one classifier tags each row as copied, not carried over, or own. Records why the
+  2026-09-19 and 2026-09-20 rules were made and what this keeps of them.
 - [`2026-10-05-claude-project-threads.md`](2026-10-05-claude-project-threads.md) — a Claude
   Project worker shows the person's words without the wake envelope everywhere they are
   shown; a coordinator's relayed note is a teammate event, not a human turn, and a worker it

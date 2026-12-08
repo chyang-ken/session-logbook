@@ -34,6 +34,38 @@ The browser and Agent CLI are complementary interfaces to local Session history.
 optimized for human recall and reading; the CLI is optimized for bounded Agent retrieval and
 evidence expansion.
 
+## Two units: the record holds the evidence, the conversation is what is read
+
+Agent clients do not save one conversation as one file. A Claude Desktop rewind, a resume and some
+compactions start a new transcript file for what the person experiences as the same conversation,
+and a Codex session can span several rollout files. Logbook therefore works with two units, and
+neither replaces the other.
+
+- **The record is the unit of evidence.** A record is one transcript file as the client wrote it.
+  Everything that must be checkable is per record: the raw lines, every `[L#]` anchor, `evidence`,
+  follow and observe cursors, runtime events, where personal state is stored, and where a search hit
+  was found. Logbook never merges, rewrites or re-keys records, and a record id always means exactly
+  that record.
+- **The conversation is the unit of reading.** A conversation is the ordered set of records the
+  client's own evidence says belong together. It is what the person remembers, so it is what the
+  product shows and hands over: one entry in the list (the Session the user sees), the star and note
+  that apply to it, the reader, exports, handoffs and an Agent's whole read. Each record appears in it
+  once; what a file did not carry into the next is shown as such, never silently dropped.
+- **The conversation is computed, never stored.** It is rebuilt from the records on every read.
+  Nothing on disk is joined or copied to make it, and when the evidence for a grouping goes away the
+  conversation falls back into single records. Grouping follows only the client's own identity
+  evidence (a Desktop descriptor, a compaction record, a session id), never titles, timestamps or
+  similar text.
+- **Every statement about a conversation points back to a line of a record.** A view that cannot
+  name the file and line behind what it shows is a bug, not a simplification.
+
+Reading stops being honest at either extreme. With the file as the only unit, step 2 above fails:
+one Claude Desktop window used for 36 days was saved as 8 files, and opening it recovered 12 of
+its 963 user messages, half of them copies. With the conversation as the only unit, evidence stops
+being traceable. Decisions:
+[conversation identity](decisions/2026-09-20-conversation-identity.md),
+[whole-window reading](decisions/2026-12-08-whole-window-reading.md).
+
 ## Product direction
 
 The primary browser surface is one reverse-chronological timeline across projects, with

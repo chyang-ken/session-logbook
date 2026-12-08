@@ -30,7 +30,7 @@ class EntryPointTests(unittest.TestCase):
 class ClaudeMessageEntryPointTests(unittest.TestCase):
     def test_reading_surfaces_do_not_bypass_shared_message_reader(self):
         for filename, names in {
-            'server.py': ('extract_conversation', 'extract_transcript'),
+            'server.py': ('extract_conversation', 'transcript_body'),
             'sources/anchored_transcript.py': ('render_claude',),
         }.items():
             tree = ast.parse((ROOT / filename).read_text())

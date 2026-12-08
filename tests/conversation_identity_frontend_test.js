@@ -168,10 +168,10 @@ state.q = '';
 
 // --- relation wording ---
 run(`
-assert.equal(recordRelationLabel(null), 'First record');
-assert.equal(recordRelationLabel('rewind'), 'Rewound from the previous record');
-assert.equal(recordRelationLabel('continuation'), 'Continued from the previous record');
-assert.equal(recordRelationLabel('compaction-continuation'), 'Continued after a compaction');
+assert.equal(recordRelationLabel(null), 'First file');
+assert.equal(recordRelationLabel('rewind'), 'New file · the app recorded a rewind');
+assert.equal(recordRelationLabel('continuation'), 'New file · the app recorded a continuation');
+assert.equal(recordRelationLabel('compaction-continuation'), 'New file · after a compaction');
 assert.equal(recordRelationLabel('something-new'), 'something-new', 'an unknown relation is shown, not dropped');
 `);
 
@@ -321,6 +321,8 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
     let jumped = [], warnings = 0;
     const $convNav = {total:3, goto:i=>jumped.push(i)};
     const $conv = {querySelector:()=>null}, toast = ()=>warnings++;
+    // Outside a conversation window the jump is unchanged; the window mapping has its own tests.
+    const windowUserSlot = () => null;
     jumpToFork({id:'child',fork_user_index:1});
     jumpToFork({id:'unknown',fork_user_index:null});
     assert.deepEqual(jumped,[1]); assert.equal(warnings,1);

@@ -30,7 +30,7 @@ from sources.claude_text import (SYSTEM_USER_PREFIXES_EVENT, SYSTEM_USER_PREFIXE
                                  matches_project_id, project_message_ids, project_wake_words,
                                  normalize_record)
 from sources.activity import activity_fields, activity_time
-from sources import claude_history, claude_desktop
+from sources import claude_history, claude_desktop, claude_window
 from sources import codex as codex_source
 from sources import devin as devin_source
 
@@ -1419,8 +1419,12 @@ def branch_summary(conv):
             'first': _branch_preview(first, 180), 'shared': _branch_preview(shared, 180)}
 
 
-def extract_conversation(jsonl_path, include_rewound=False):
-    """Present the shared Claude message model as browser turns."""
+def extract_conversation(jsonl_path, include_rewound=False, with_lines=False):
+    """Present the shared Claude message model as browser turns.
+
+    `with_lines` stamps each turn with the physical line of the entry that produced it, for
+    a caller that joins turns to row-level facts (the conversation window tags).
+    """
     model = claude_messages.read(jsonl_path, include_rewound=include_rewound)
     turns, suppressed = [], set()
     errors = claude_events.ApiErrorRun()
@@ -1437,7 +1441,12 @@ def extract_conversation(jsonl_path, include_rewound=False):
     first_child_user = None
     user_count = 0
     boundary_valid = not include_rewound
+    stamped, entry_line = 0, None
     for entry in model['records']:
+        if with_lines:
+            for turn in turns[stamped:]:
+                turn.setdefault('line', entry_line)
+            stamped, entry_line = len(turns), entry['line']
         owner = entry['session_id']
         if owner == jsonl_path.stem:
             child_started = True
@@ -1533,6 +1542,9 @@ def extract_conversation(jsonl_path, include_rewound=False):
                     turn['branch_user_notice'] = True
                 turns.append(turn)
     close_error_run()
+    if with_lines:
+        for turn in turns[stamped:]:
+            turn.setdefault('line', entry_line)
     titles = [title for raw in model['custom_titles'] if (title := _clean_custom_title(raw))]
     return {
         'id': jsonl_path.stem,
@@ -1562,7 +1574,25 @@ def _transcript_event_block(event):
 
 def extract_transcript(jsonl_path: Path) -> str:
     """Present the shared Claude model as Markdown, retaining authored text in full."""
-    model = claude_messages.read(jsonl_path)
+    body, model = transcript_body(jsonl_path)
+    project_path = model['project_path']
+    total_lines = claude_history.summary(jsonl_path)['physical_lines']
+
+    header = (f'# Session {jsonl_path.stem}\n'
+              f'Project: {project_path or "(unknown)"}\n'
+              f'Raw lines: {total_lines}\n\n')
+    history = claude_history.describe(jsonl_path)
+    header += ('History: selected file only; shared history does not establish '
+               'continuation or fork. Other source branches are not merged.\n')
+    for source in history.get('source_files', []):
+        header += (f"Source ({source['relation']}): Session {source['session_id']} "
+                   f"{source['path']} [L{source['first_line']}-L{source['last_line']}]\n")
+    return header + '\n' + body
+
+
+def transcript_body(jsonl_path: Path, records=None):
+    """`(markdown, model)`: one record's Markdown blocks, or those of the given selected rows."""
+    model = claude_messages.read(jsonl_path, records=records)
     out_blocks, suppressed = [], set()
     errors = claude_events.ApiErrorRun()
 
@@ -1637,19 +1667,7 @@ def extract_transcript(jsonl_path: Path) -> str:
                 out_blocks.append('## %s\n%s\n' % (body['kind'].upper(), body['text']))
     close_error_run()
     out_blocks = [block for i, block in enumerate(out_blocks) if i not in suppressed]
-    project_path = model['project_path']
-    total_lines = claude_history.summary(jsonl_path)['physical_lines']
-
-    header = (f'# Session {jsonl_path.stem}\n'
-              f'Project: {project_path or "(unknown)"}\n'
-              f'Raw lines: {total_lines}\n\n')
-    history = claude_history.describe(jsonl_path)
-    header += ('History: selected file only; shared history does not establish '
-               'continuation or fork. Other source branches are not merged.\n')
-    for source in history.get('source_files', []):
-        header += (f"Source ({source['relation']}): Session {source['session_id']} "
-                   f"{source['path']} [L{source['first_line']}-L{source['last_line']}]\n")
-    return header + '\n' + '\n'.join(out_blocks)
+    return '\n'.join(out_blocks), model
 
 
 # Reader budgets for a handoff, in characters. Web: what a chat window reliably takes when
@@ -1700,6 +1718,111 @@ def anchored_download(jsonl_path: Path):
     src, body = anchored_body(jsonl_path)
     text = body if src == "devin" else anchored_transcript.digest_header(jsonl_path, src) + "\n\n" + body
     return src, text
+
+
+def conversation_window(target):
+    """`(window, facts, part index)` for a target in a Claude conversation saved as several records.
+
+    `target` is a record id or a conversation id; a conversation id addresses its current
+    record. Anything else -- a single-record session, another source, a member whose file
+    is gone, a read that fails -- answers `(None, facts, None)`, and callers keep their
+    single-record behaviour. See sources/claude_window.py.
+    """
+    # A record id is tried first and is never overridden: a conversation linked by compaction
+    # alone takes its first record's id as its conversation id, and that id still names the record.
+    record_id = target if conversation_for_record(target) else (conversation_index().get(target) or target)
+    facts = conversation_for_record(record_id)
+    records = (facts or {}).get("conversation_records") or []
+    if len(records) < 2:
+        return None, facts, None
+    members, projects = [], Path(PROJECTS_DIR).resolve()
+    for record in records:
+        path = _find_jsonl(record["id"], resolve_conversation=False)
+        if path is None or not Path(path).is_file() or projects not in Path(path).resolve().parents:
+            return None, facts, None
+        members.append({"id": record["id"], "relation": record.get("relation"), "path": path})
+    try:
+        window = claude_window.build(members)
+    except (OSError, ValueError):
+        return None, facts, None
+    index = next((i for i, record in enumerate(records) if record["id"] == record_id), len(records) - 1)
+    return window, facts, index
+
+
+def export_window(sid, qs):
+    """The window an export covers, or None for a single-record export.
+
+    A conversation id exports its whole window; a record id exports exactly that record.
+    `scope=record` / `scope=window` override the default either way.
+    """
+    scope = (qs.get("scope") or [""])[0]
+    if scope == "record":
+        return None, None
+    # Only an id that names no record reads as the whole conversation by default; an id that is
+    # both (a conversation linked by compaction alone) keeps naming its record.
+    is_conversation_id = (conversation_index().get(sid) not in (None, sid)
+                          and not conversation_for_record(sid))
+    if scope != "window" and not is_conversation_id:
+        return None, None
+    window, facts, _ = conversation_window(sid)
+    return (window, (facts or {}).get("conversation_id")) if window else (None, None)
+
+
+def window_markdown(window, conversation_id=None, include_not_carried=True, with_paths=True):
+    """The whole window as Markdown for people: every record once, in order, seams named.
+
+    `with_paths=False` leaves local file paths out, for a copy that leaves the machine.
+    """
+    facts = window.manifest(conversation_id)
+    totals, n = facts["totals"], len(window.parts)
+    out = [f"# Conversation window {conversation_id or ''}\n"
+           f"One Claude conversation saved as {n} files: {totals['user_turns']} user turns, "
+           f"{totals['first_ts'] or '?'} -> {totals['last_ts'] or '?'}.\n"
+           "Each record appears once: the copy a file opens with is left out"
+           + (", and what a file did not carry into the next one is kept under its own heading.\n"
+              if include_not_carried else
+              ". What a file did not carry into the next one is left out and named at each seam.\n")]
+    for k, part in enumerate(facts["parts"]):
+        out.append(f"# File {k + 1} of {n}{' (current)' if part['is_current'] else ''}: "
+                   f"{part['first_ts'] or '?'} -> {part['last_ts'] or '?'}, {part['user_turns']} user turns\n"
+                   f"Session {part['id']}" + (f" {part['path']}" if with_paths else "") + "\n")
+        body, _ = transcript_body(Path(part["path"]), records=window.feed(k))
+        out.append(body)
+        if k == n - 1:
+            continue
+        seam = window.seams[k]
+        if include_not_carried and seam["not_carried_rows"]:
+            dropped, _ = transcript_body(Path(part["path"]), records=window.feed(k, roles=("not_carried",)))
+            out.append("## NOT CARRIED INTO THE NEXT FILE\n" + window.describe_seam(seam) + "\n")
+            out.append(dropped)
+        else:
+            out.append("---\n" + window.describe_seam(seam) + "\n")
+    return "\n".join(out)
+
+
+def window_anchored_download(window, conversation_id=None, with_paths=True):
+    """The window as one anchored file for a tool on this machine."""
+    return window.header(conversation_id, with_paths=with_paths) + "\n\n" + window.render_anchored()
+
+
+def window_handoff_text(window, conversation_id=None, reader="web"):
+    """`handoff_text` for a whole window; same budgets, same fitting, one header for all files."""
+    if reader == "local":
+        return handoff.fit(window_anchored_download(window, conversation_id), HANDOFF_LOCAL_BUDGET)
+    # A web chat cannot open local files, so no local path goes into its copy.
+    markdown = window_markdown(window, conversation_id, include_not_carried=False, with_paths=False)
+    if len(markdown) <= HANDOFF_WEB_BUDGET:
+        return markdown, {"mode": "full", "budget": HANDOFF_WEB_BUDGET,
+                          "chars": len(markdown), "full_chars": len(markdown)}
+    head_room = 400
+    text, info = handoff.fit(window_anchored_download(window, conversation_id, with_paths=False),
+                             HANDOFF_WEB_BUDGET - head_room, anchored=False)
+    head = (f"# HANDOFF of a Claude Code conversation saved as {len(window.parts)} files"
+            + (", shortened to fit a chat window" if info["mode"] != "full" else "")
+            + ". The FILE lines below list every part; read it, then continue the work it describes.\n")
+    text = head + handoff.strip_anchors(text)
+    info.update(chars=len(text), full_chars=len(markdown), budget=HANDOFF_WEB_BUDGET)
+    return text, info
 
 
 def handoff_text(jsonl_path: Path, reader: str = "web"):
@@ -4117,6 +4240,22 @@ class Handler(BaseHTTPRequestHandler):
             counts["total"] = total
             return self._send_json(200, counts)
 
+        # The parts of a Claude conversation saved as several records, oldest first, with how
+        # each follows the one before it. The reader stitches its window from this. See
+        # sources/claude_window.py.
+        wm = re.match(r"^/api/sessions/([^/]+)/window$", path)
+        if wm:
+            sid = urllib.parse.unquote(wm.group(1))
+            try:
+                window, facts, index = conversation_window(sid)
+                if window is None:
+                    return self._send_json(404, {"error": "not a conversation saved as several records"})
+                manifest = window.manifest((facts or {}).get("conversation_id"))
+                manifest["addressed_part"] = index + 1
+                return self._send_json(200, manifest)
+            except Exception as e:
+                return self._send_json(500, {"error": str(e)})
+
         cm = re.match(r"^/api/sessions/([^/]+)/conversation$", path)
         if cm:
             sid = urllib.parse.unquote(cm.group(1))
@@ -4200,9 +4339,27 @@ class Handler(BaseHTTPRequestHandler):
                 elif pi_source.is_pi_path(jsonl):
                     conv = pi_source.extract_conversation(jsonl, parent_id=conversation.get('branch_parent_id'))
                 else:
+                    window, _, _ = conversation_window(record_id)
+                    # Tag the file actually served: an id can name a record and a conversation.
+                    part_index = next((k for k, part in enumerate(window.parts)
+                                       if part['path'] == str(Path(jsonl).resolve())), None) if window else None
+                    if part_index is None:
+                        window = None
                     conv = _read_while_written(
-                        lambda: extract_conversation(jsonl, include_rewound=include_rewound))
+                        lambda: extract_conversation(jsonl, include_rewound=include_rewound,
+                                                     with_lines=window is not None))
                     conv.update(desktop_meta)
+                    if window is not None:
+                        # Rows an earlier file already holds, and rows this file did not carry on:
+                        # the reader hides or folds them by these tags and never re-derives them.
+                        for turn in conv['turns']:
+                            line = turn.pop('line', None)
+                            role = window.role(part_index, line)
+                            if role != 'own':
+                                turn['window_role'] = role
+                            if role == 'inherited':
+                                turn['window_origin'] = window.origin(part_index, line)
+                        conv['window'] = {'part': part_index + 1, 'parts': len(window.parts)}
                 st = _state.get(sid, {})
                 conv['title_override'] = st.get('title_override', '')
                 conv['display_title'] = conv['title_override'] or conv.get('custom_title', '')
@@ -4236,7 +4393,9 @@ class Handler(BaseHTTPRequestHandler):
             if not jsonl:
                 return self._send_bytes(404, "Session not found", "text/plain; charset=utf-8")
             try:
-                text = markdown_transcript(jsonl)
+                window, conversation_id = export_window(sid, qs)
+                text = (window_markdown(window, conversation_id) if window is not None
+                        else markdown_transcript(jsonl))
                 brief_param = (qs.get('brief') or ['0'])[0].lower()
                 headers = {}
                 if brief_param in ('1', 'true', 'yes'):
@@ -4271,7 +4430,9 @@ class Handler(BaseHTTPRequestHandler):
             if not jsonl:
                 return self._send_bytes(404, "Session not found", "text/plain; charset=utf-8")
             try:
-                _, text = anchored_download(jsonl)
+                window, conversation_id = export_window(sid, qs)
+                text = (window_anchored_download(window, conversation_id) if window is not None
+                        else anchored_download(jsonl)[1])
                 text, masked = redact.mask(text)
                 fname = f"{sid}.anchored.txt"
                 return self._send_bytes(
@@ -4299,7 +4460,9 @@ class Handler(BaseHTTPRequestHandler):
             if not jsonl:
                 return self._send_bytes(404, "Session not found", "text/plain; charset=utf-8")
             try:
-                text, info = handoff_text(jsonl, reader)
+                window, conversation_id = export_window(sid, qs)
+                text, info = (window_handoff_text(window, conversation_id, reader) if window is not None
+                              else handoff_text(jsonl, reader))
                 text, masked = redact.mask(text)
                 headers = {
                     "Cache-Control": "no-cache",
@@ -4309,6 +4472,7 @@ class Handler(BaseHTTPRequestHandler):
                     "X-Handoff-Recent": str(info.get("recent") or ""),
                     "X-Handoff-Turns": str(info.get("turns") or ""),
                     "X-Redacted": str(masked),
+                    "X-Window-Parts": str(len(window.parts) if window is not None else 1),
                 }
                 if reader == 'local':
                     headers["Content-Disposition"] = f'attachment; filename="{sid}.handoff.txt"'

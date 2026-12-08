@@ -339,32 +339,61 @@ def hidden_lines(path, upto):
                    if row['uuid'] and row['uuid'] not in selected and row['line'] <= int(upto)})
 
 
-def records(path, first=0, include_rewound=False):
-    """Read selected history with original physical anchors; opt in to all branches."""
-    path = Path(path).resolve()
-    value = summary(path)
-    if int(first) > value['physical_lines'] or int(first) < 0:
-        raise ValueError('cursor is outside current source; reconcile context')
-    selected = None if include_rewound else _selection(value)[0]
+def selected(path, include_rewound=False):
+    """`(summary, rows, numbers)`: the rows `records` reads, by reference, without their bodies.
+
+    In-file copies appear once and rows off the selected branch are dropped unless
+    `include_rewound`. `numbers[i]` is the [U#] a reader prints for `rows[i]`. The rows are
+    the index's own dicts: read them, never change them.
+    """
+    value = summary(Path(path).resolve())
+    chosen = None if include_rewound else _selection(value)[0]
     seen = set()
     user_turn = 0
+    rows, numbers = [], []
+    for row in value['rows']:
+        key = (row['uuid'], row['hash']) if row['uuid'] else None
+        duplicate = key is not None and key in seen
+        if key:
+            seen.add(key)
+        if duplicate:
+            continue
+        if chosen is not None and row['uuid'] and row['uuid'] not in chosen:
+            continue
+        user_turn += int(row['user_turn'])
+        rows.append(row)
+        numbers.append(user_turn)
+    return value, rows, numbers
+
+
+def selected_rows(path, include_rewound=False):
+    """`(summary, rows)`: copies of `selected` rows, each carrying its `user_turn_number`.
+
+    Callers that filter rows (a conversation window) renumber these copies and hand them to
+    `read_rows`, so one numbering rule serves every reader.
+    """
+    value, rows, numbers = selected(path, include_rewound=include_rewound)
+    return value, [dict(row, user_turn_number=number) for row, number in zip(rows, numbers)]
+
+
+def read_rows(path, rows, value):
+    """Yield `(line, record)` for chosen `selected_rows` entries, numbered by `user_turn_number`."""
+    path = Path(path).resolve()
     with path.open('rb') as stream:
-        for row in value['rows']:
-            key = (row['uuid'], row['hash']) if row['uuid'] else None
-            duplicate = key is not None and key in seen
-            if key:
-                seen.add(key)
-            if duplicate:
-                continue
-            if selected is not None and row['uuid'] and row['uuid'] not in selected:
-                continue
-            user_turn += int(row['user_turn'])
-            if row['line'] < int(first):
-                continue
+        for row in rows:
             stream.seek(row['offset'])
             raw = stream.read(row['end'] - row['offset'])
             record = normalize_record(json.loads(raw))
-            record['_logbook_user_turn'] = user_turn
+            record['_logbook_user_turn'] = row['user_turn_number']
             yield row['line'], record
     if history_index.signature(path) != value['signature']:
         raise ValueError('Claude source changed during read; retry observation')
+
+
+def records(path, first=0, include_rewound=False):
+    """Read selected history with original physical anchors; opt in to all branches."""
+    path = Path(path).resolve()
+    value, rows = selected_rows(path, include_rewound=include_rewound)
+    if int(first) > value['physical_lines'] or int(first) < 0:
+        raise ValueError('cursor is outside current source; reconcile context')
+    yield from read_rows(path, [row for row in rows if row['line'] >= int(first)], value)

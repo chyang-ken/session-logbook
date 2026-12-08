@@ -46,6 +46,11 @@ python3 scripts/session_logbook.py <command> ...
   URL with `?session=<id>`), extract the bare ID first and pass that as `<target>`.
 - **Known session handed to you:** `context <ID-or-path>`. Read the anchored transcript as
   context; expand only necessary `[L#]` lines with `evidence`.
+- **A conversation saved as several files** (`conversation_parts` above 1, or a
+  `# WINDOW_PART:` line): `context <id> --whole-conversation` (any id of it) reads every file
+  once, oldest first, with one `[U#]` numbering; without the flag a record id reads one file. The header's `# FILE F<k>:` lines give each
+  file's record id for `evidence`; a banner ending `· F<k>` says which file its `[L#]` lines are
+  in, and `[F<k>:L#]` names its file itself. `NEXT_CURSOR` stays on the current record.
 - **Only the latest part:** `context <target> --last-turns N`, or `--from-turn U13`. The
   output reports `TURN_SLICE` and `OMITTED_BEFORE_SLICE`; never present a slice as the whole.
 - **No target yet:** `recent --since 6h` lists sessions newest first. Single-turn sessions

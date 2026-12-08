@@ -80,8 +80,8 @@ const flush = async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
   run("reply(14,{id:'a',fingerprint:'c2',conversation_current_id:'a2',conversation_records:[{id:'a',relation:null,is_current:false},{id:'a2',relation:'rewind',is_current:true}]});");
   await poll;
   run("assert.equal(toasts.length,1,'the move is announced once');");
-  run("assert.match(toasts[0].msg,/continued in a new record/);");
-  run("assert.equal(toasts[0].opts.action.label,'Open it');");
+  run("assert.match(toasts[0].msg,/continued in a new file/);");
+  run("assert.equal(toasts[0].opts.action.label,'Show it');");
   run("assert.equal(_convLiveId,'a','the reader stays on the record the URL named');");
   run("assert.equal(_convLiveWasCurrent,false);");
   poll=run('convLivePoll()');
@@ -90,6 +90,17 @@ const flush = async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
   run("assert.equal(toasts.length,1,'and not announced again on every later poll');");
   run("stopConvLive(); assert.equal(_convLiveWasCurrent,false);");
 
+  // A conversation saved as several files is followed by its conversation id, so a new file
+  // moves the stream along instead of stranding the reader on a file that stopped being current.
+  run("stopConvLive(); openConversation('w'); reply(16,{id:'w',fingerprint:'w1',conversation_id:'conv-w',conversation_current_id:'w',window:{part:2,parts:2}});");
+  await flush();
+  run("assert.equal(_convLiveId,'w'); _convWin={onScreen:{id:'w',window:{part:2,parts:2}}}; const before=renders.length; globalThis.rendersBefore=before;");
+  poll=run('convLivePoll()');
+  run("reply(17,{id:'w',fingerprint:'w2',conversation_id:'conv-w',conversation_current_id:'w-new',window:{part:2,parts:3}});"); await poll;
+  run("assert.equal(_convLiveId,'w-new','the stream follows the conversation to its new file'); assert.equal(_convLiveFingerprint,null); assert.equal(renders.length,rendersBefore,'without drawing the old file on its own first');");
+  run("stopConvLive(); _convWin=null; openConversation('w1'); reply(18,{id:'w1',fingerprint:'w3',conversation_id:'conv-w',conversation_current_id:'w',window:{part:1,parts:2}});");
+  await flush();
+  run("assert.equal(_convLiveId,'w1','an earlier file opened on its own keeps following itself'); stopConvLive();");
   console.log('PASS: overlay updates, scroll/metadata, selection, stale requests, close, search, hidden, retry, standalone, conversation moved');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 
@@ -113,6 +124,9 @@ const fmtAbsTime=x=>String(x);
 const activityISO=x=>x.activity_at_iso || '';
 const bindConvNav=()=>null, bindConvFind=()=>{};
 const closeConversation=()=>{};
+let _convLiveGeneration=0, fetchCalls=[], toasts=[];
+const fetch=url=>{fetchCalls.push(url); return new Promise(()=>{});};
+const toast=msg=>toasts.push(msg);
 const document={title:''};
 const state={items:[]};
 let _convStandalone=false, _convRaw=false, $convNav=null;
@@ -134,11 +148,11 @@ const base={id:'current',source:'claude',turns:[],total_lines:1};
 const cases=[
   // The current record of a multi-record conversation lists its records and links each one.
   [{conversation_id:'conv',conversation_current_id:'current',conversation_records:chain},
-   ['Records in this conversation (2)','Rewound from the previous record','/?session=old',
+   ['Records in this conversation (2)','New file · the app recorded a rewind','/?session=old',
     'reading this one']],
   // An earlier record opens as itself and offers the current one; it never redirects.
   [{id:'old',conversation_id:'conv',conversation_current_id:'current',conversation_records:chain},
-   ['This is an earlier record','Open the current one','/?session=current','First record']],
+   ['This is an earlier record','Open the current one','/?session=current','First file']],
   // A fork is a separate conversation that only reports where it came from.
   [{forked_from_record_id:'source-rec'},['Forked from','/?session=source-rec','separate conversation']],
   // A Codex sub-agent names the session that started it, as lineage and not as a warning:
@@ -185,6 +199,127 @@ for (const [fields,expected] of cases) {
       (standalone?'full page':'modal')+' missing '+text);
   }
 }
+// A conversation saved as several files reads as one window. The server tags every turn
+// (window_role / window_origin); the reader only displays the tags. Each case runs as the
+// modal and as the full page.
+const wbase={source:'claude',total_lines:5,conversation_id:'conv',conversation_current_id:'current',
+  conversation_records:chain};
+const manifest={conversation_id:'conv',current_id:'current',issues:[],
+  parts:[{index:1,id:'old',relation:null,path:'/Users/alice/.claude/projects/x/old.jsonl',is_current:false,
+          first_ts:'2026-01-01T09:00:00Z',last_ts:'2026-01-02T09:00:00Z',user_turns:3,first_turn_number:1,
+          first_message:'start',rows:{own:5,inherited:0,not_carried:2}},
+         {index:2,id:'current',relation:'rewind',path:'/Users/alice/.claude/projects/x/current.jsonl',is_current:true,
+          first_ts:'2026-01-03T09:00:00Z',last_ts:'2026-01-04T09:00:00Z',user_turns:2,first_turn_number:4,
+          first_message:'again',rows:{own:4,inherited:3,not_carried:0}}],
+  seams:[{from_part:1,to_part:2,relation:'rewind',proven:true,not_carried_user_turns:1,not_carried_rows:2,
+          not_carried_first_line:9,not_carried_last_line:10,has_reply:false,resent:true,repeated_rows:3,
+          repeated_later_rows:0}],
+  totals:{parts:2,user_turns:5,first_ts:'2026-01-01T09:00:00Z',last_ts:'2026-01-04T09:00:00Z'}};
+const oldData={...wbase,id:'old',window:{part:1,parts:2},turns:[
+  {type:'user',text:'OLD-OWN-QUESTION'},{type:'assistant',text:'OLD-OWN-ANSWER'},
+  {type:'user',text:'OLD-DROPPED',window_role:'not_carried'}]};
+const curData={...wbase,id:'current',window:{part:2,parts:2},turns:[
+  {type:'user',text:'OLD-OWN-QUESTION',window_role:'inherited',window_origin:1},
+  {type:'assistant',text:'OLD-OWN-ANSWER',window_role:'inherited',window_origin:1},
+  {type:'user',text:'NEW-QUESTION'},{type:'assistant',text:'NEW-ANSWER'}]};
+const count=(text,needle)=>text.split(needle).length-1;
+for (const standalone of [false,true]) {
+  const mode=standalone?'full page':'modal';
+  _convStandalone=standalone;
+  setItems(standalone?[]:[{id:'current',size:100,...wbase}]);
+  // Only the current file is on screen: its copied opening folds with a count, the file list
+  // is requested once, and the menu offers the whole conversation or this file.
+  _convWin=null; fetchCalls=[];
+  renderConv(curData,standalone?null:findItem('current'));
+  assert.ok(body.innerHTML.includes('NEW-QUESTION'),mode+' shows the current file');
+  assert.ok(body.innerHTML.includes('entries repeated from earlier files that are not on screen'),mode+' folds the copy');
+  assert.equal(count(body.innerHTML,'OLD-OWN-QUESTION'),1,mode+' renders the copy once, inside the fold');
+  assert.ok(body.innerHTML.includes('Load the earlier files'),mode+' offers the earlier file');
+  for (const text of ['Saved as 2 files','This file: ','Whole conversation (2 files)','This file only'])
+    assert.ok(head.innerHTML.includes(text),mode+' head missing '+text);
+  assert.ok(!head.innerHTML.includes('Records in this conversation'),mode+' replaces the records list');
+  assert.deepEqual(fetchCalls,['/api/sessions/current/window']);
+  // The file list and the earlier file are loaded: every record appears once, the seam says
+  // what happened there, and what the earlier file did not carry on stays folded at the seam.
+  _convWin.manifest=manifest; _convWin.files.set('old',oldData); _convWin.from=0;
+  renderConv(curData,standalone?null:findItem('current'));
+  assert.equal(count(body.innerHTML,'OLD-OWN-QUESTION'),1,mode+' shows the earlier record once');
+  assert.ok(body.innerHTML.indexOf('OLD-OWN-QUESTION')<body.innerHTML.indexOf('NEW-QUESTION'),mode+' keeps file order');
+  for (const text of ['Start of the conversation','Continued in a new file','the app recorded a rewind',
+                      'sent again, almost unchanged','Show what was not carried over','OLD-DROPPED',
+                      'copy of 3 earlier records'])
+    assert.ok(body.innerHTML.includes(text),mode+' body missing '+text);
+  assert.ok(!body.innerHTML.includes('entries repeated from earlier files'),mode+' hides a copy whose file is on screen');
+  assert.ok(!body.innerHTML.includes('id="conv-load-earlier"'),mode+' has nothing earlier to load');
+  for (const text of ['Whole conversation: 5 user messages','saved as 2 files','Copy file list'])
+    assert.ok(head.innerHTML.includes(text),mode+' head missing '+text);
+  // An earlier file opened on its own keeps exactly its own content and points at the window.
+  _convWin=null;
+  renderConv(oldData,standalone?null:findItem('current'));
+  for (const text of ['This is file 1 of 2','Read the whole conversation from here'])
+    assert.ok(head.innerHTML.includes(text),mode+' head missing '+text);
+  for (const text of ['OLD-OWN-QUESTION','Not carried into the next file','OLD-DROPPED'])
+    assert.ok(body.innerHTML.includes(text),mode+' body missing '+text);
+}
+// A live update of the stream redraws only the current file; the earlier files on screen,
+// and whatever the reader opened in them, stay as they are.
+_convStandalone=false; _convWin=null;
+renderConv(curData,null);
+_convWin.manifest=manifest; _convWin.files.set('old',oldData); _convWin.from=0;
+body.dataset={};
+renderConv(curData,null);
+assert.ok(body.dataset.windowKey,'a full draw records what it drew');
+const drawn=body.innerHTML;
+let replaced=null;
+const partStub={replaceWith(el){replaced=el;}};
+const realQuery=body.querySelector;
+body.querySelector=sel=>sel==='#conv-part-2'?partStub:realQuery.call(body,sel);
+document.createElement=()=>({innerHTML:'',get firstElementChild(){return {html:this.innerHTML,querySelectorAll(){return [];}};}});
+renderConv({...curData,turns:[...curData.turns,{type:'user',text:'LIVE-ADDED'}]},null);
+assert.equal(body.innerHTML,drawn,'the earlier files are not drawn again');
+assert.ok(replaced && replaced.html.includes('LIVE-ADDED') && !replaced.html.includes('Start of the conversation'),
+  'only the current file is');
+body.querySelector=realQuery; delete body.dataset; delete document.createElement;
+// A message link names the n-th user turn of its file as the server counts them; the page
+// finds where that turn is drawn. Copies whose file is on screen are not drawn here at all.
+_convWin={from:0};
+assert.deepEqual(windowUserSlot(curData,0),{where:'hidden'});
+assert.deepEqual(windowUserSlot(curData,1),{where:'part',n:0});
+_convWin={from:1};
+assert.deepEqual(windowUserSlot(curData,0),{where:'part',n:0},'a copy whose file is not on screen is drawn, folded');
+assert.deepEqual(windowUserSlot(curData,1),{where:'part',n:1});
+assert.deepEqual(windowUserSlot(oldData,1),{where:'tail',n:0},'an earlier file keeps its tail apart');
+assert.deepEqual(windowUserSlot(curData,9),{where:'missing'});
+assert.equal(windowUserSlot({...curData,window:null},0),null,'outside a window nothing changes');
+_convWin=null;
+// A new file starts while the stream is open: the old file list no longer describes the
+// conversation, so the reader starts again from the new end instead of hiding the copy of a
+// file it no longer has on screen.
+_convStandalone=false; _convWin=null; fetchCalls=[]; toasts=[];
+renderConv(curData,null);
+_convWin.manifest=manifest; _convWin.files.set('old',oldData); _convWin.from=0;
+renderConv(curData,null);
+const next={...wbase,id:'newest',conversation_current_id:'newest',window:{part:3,parts:3},turns:[
+  {type:'user',text:'NEW-QUESTION',window_role:'inherited',window_origin:2},
+  {type:'user',text:'NEWEST-QUESTION'}]};
+renderConv(next,null);
+assert.equal(_convWin.parts,3,'the window state follows the new file count');
+assert.equal(_convWin.manifest,null,'the stale file list is dropped');
+assert.ok(fetchCalls.includes('/api/sessions/newest/window'),'and asked for again');
+assert.ok(body.innerHTML.includes('entries repeated from earlier files that are not on screen'),'the copy folds, never vanishes');
+assert.ok(body.innerHTML.includes('NEWEST-QUESTION'));
+assert.ok(toasts.some(m=>/continued in a new file/.test(m)),'and the reader says why');
+// A seam where the files ran side by side keeps both and says so.
+assert.match(windowSeamText({relation:'compaction-continuation',proven:true,parallel:true,parallel_user_turns:162,not_carried_rows:0},manifest.parts[1]).detail,/ran side by side.*last 162 messages.*Both are kept/);
+assert.match(windowRailSeam({parallel:true}),/side by side/);
+_convWin=null;
+// The seam wording never claims more than the files show.
+assert.match(windowSeamText({relation:'continuation',proven:false},manifest.parts[1]).detail,/nothing is hidden or claimed/);
+assert.match(windowSeamText({relation:'rewind',proven:true,not_carried_rows:0},manifest.parts[1]).detail,/Everything before this point/);
+assert.match(windowSeamText({relation:'compaction-continuation',proven:true,not_carried_rows:9,not_carried_user_turns:205,has_reply:true},manifest.parts[1]).detail,/last 205 messages here were not carried/);
+assert.match(windowSeamText({relation:'compaction-continuation',proven:true,not_carried_rows:9,not_carried_user_turns:205},manifest.parts[1]).title,/after a compaction/);
+assert.match(windowFileListText(manifest),/F1: \\/Users\\/alice[\\s\\S]*F2 \\(current\\)[\\s\\S]*context current --whole-conversation/);
+_convStandalone=false; _convWin=null;
 // An ordinary single-record session draws no conversation chrome at all.
 for (const standalone of [false,true]) {
   _convStandalone=standalone;
