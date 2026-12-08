@@ -90,6 +90,17 @@ const flush = async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
   run("assert.equal(toasts.length,1,'and not announced again on every later poll');");
   run("stopConvLive(); assert.equal(_convLiveWasCurrent,false);");
 
+  // A conversation saved as several files is followed by its conversation id, so a new file
+  // moves the stream along instead of stranding the reader on a file that stopped being current.
+  run("stopConvLive(); openConversation('w'); reply(16,{id:'w',fingerprint:'w1',conversation_id:'conv-w',conversation_current_id:'w',window:{part:2,parts:2}});");
+  await flush();
+  run("assert.equal(_convLiveId,'w'); _convWin={onScreen:{id:'w',window:{part:2,parts:2}}}; const before=renders.length; globalThis.rendersBefore=before;");
+  poll=run('convLivePoll()');
+  run("reply(17,{id:'w',fingerprint:'w2',conversation_id:'conv-w',conversation_current_id:'w-new',window:{part:2,parts:3}});"); await poll;
+  run("assert.equal(_convLiveId,'w-new','the stream follows the conversation to its new file'); assert.equal(_convLiveFingerprint,null); assert.equal(renders.length,rendersBefore,'without drawing the old file on its own first');");
+  run("stopConvLive(); _convWin=null; openConversation('w1'); reply(18,{id:'w1',fingerprint:'w3',conversation_id:'conv-w',conversation_current_id:'w',window:{part:1,parts:2}});");
+  await flush();
+  run("assert.equal(_convLiveId,'w1','an earlier file opened on its own keeps following itself'); stopConvLive();");
   console.log('PASS: overlay updates, scroll/metadata, selection, stale requests, close, search, hidden, retry, standalone, conversation moved');
 })().catch(error=>{console.error(error);process.exitCode=1;});
 
@@ -113,8 +124,9 @@ const fmtAbsTime=x=>String(x);
 const activityISO=x=>x.activity_at_iso || '';
 const bindConvNav=()=>null, bindConvFind=()=>{};
 const closeConversation=()=>{};
-let _convLiveGeneration=0, fetchCalls=[];
+let _convLiveGeneration=0, fetchCalls=[], toasts=[];
 const fetch=url=>{fetchCalls.push(url); return new Promise(()=>{});};
+const toast=msg=>toasts.push(msg);
 const document={title:''};
 const state={items:[]};
 let _convStandalone=false, _convRaw=false, $convNav=null;
@@ -249,12 +261,33 @@ for (const standalone of [false,true]) {
   for (const text of ['OLD-OWN-QUESTION','Not carried into the next file','OLD-DROPPED'])
     assert.ok(body.innerHTML.includes(text),mode+' body missing '+text);
 }
+// A new file starts while the stream is open: the old file list no longer describes the
+// conversation, so the reader starts again from the new end instead of hiding the copy of a
+// file it no longer has on screen.
+_convStandalone=false; _convWin=null; fetchCalls=[]; toasts=[];
+renderConv(curData,null);
+_convWin.manifest=manifest; _convWin.files.set('old',oldData); _convWin.from=0;
+renderConv(curData,null);
+const next={...wbase,id:'newest',conversation_current_id:'newest',window:{part:3,parts:3},turns:[
+  {type:'user',text:'NEW-QUESTION',window_role:'inherited',window_origin:2},
+  {type:'user',text:'NEWEST-QUESTION'}]};
+renderConv(next,null);
+assert.equal(_convWin.parts,3,'the window state follows the new file count');
+assert.equal(_convWin.manifest,null,'the stale file list is dropped');
+assert.ok(fetchCalls.includes('/api/sessions/newest/window'),'and asked for again');
+assert.ok(body.innerHTML.includes('entries repeated from earlier files that are not on screen'),'the copy folds, never vanishes');
+assert.ok(body.innerHTML.includes('NEWEST-QUESTION'));
+assert.ok(toasts.some(m=>/continued in a new file/.test(m)),'and the reader says why');
+// A seam where the files ran side by side keeps both and says so.
+assert.match(windowSeamText({relation:'compaction-continuation',proven:true,parallel:true,parallel_user_turns:162,not_carried_rows:0},manifest.parts[1]).detail,/ran side by side.*last 162 messages.*Both are kept/);
+assert.match(windowRailSeam({parallel:true}),/side by side/);
+_convWin=null;
 // The seam wording never claims more than the files show.
 assert.match(windowSeamText({relation:'continuation',proven:false},manifest.parts[1]).detail,/nothing is hidden or claimed/);
 assert.match(windowSeamText({relation:'rewind',proven:true,not_carried_rows:0},manifest.parts[1]).detail,/Everything before this point/);
 assert.match(windowSeamText({relation:'compaction-continuation',proven:true,not_carried_rows:9,not_carried_user_turns:205,has_reply:true},manifest.parts[1]).detail,/last 205 messages here were not carried/);
 assert.match(windowSeamText({relation:'compaction-continuation',proven:true,not_carried_rows:9,not_carried_user_turns:205},manifest.parts[1]).title,/after a compaction/);
-assert.match(windowFileListText(manifest),/F1: \\/Users\\/alice[\\s\\S]*F2 \\(current\\)[\\s\\S]*context conv/);
+assert.match(windowFileListText(manifest),/F1: \\/Users\\/alice[\\s\\S]*F2 \\(current\\)[\\s\\S]*context current --whole-conversation/);
 _convStandalone=false; _convWin=null;
 // An ordinary single-record session draws no conversation chrome at all.
 for (const standalone of [false,true]) {

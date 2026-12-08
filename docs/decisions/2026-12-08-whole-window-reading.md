@@ -11,11 +11,16 @@ changes with the reader:
   `not_carried` (an own row after the last row the next member carried over), or own. The
   browser reader, the Markdown export, the anchored export, the handoff and CLI `context` all
   display these tags; none re-derives them. A seam where two files share no row is unproven
-  and marks nothing.
-* **What an id means.** A conversation id *reads* the whole window: the reader stream, the
-  exports (`/transcript`, `/anchored`, `/handoff`, overridable with `scope=record`) and CLI
-  `context` with no cursor (`--current-record` opts out). A record id reads exactly that record,
-  as before, and says which part of the window it is (`# WINDOW_PART:`). Writes (star, archive,
+  and marks nothing. When the next file had already started before the older file's tail was
+  written, the two ran side by side: the tail stays own and the seam says `parallel`.
+* **What an id means.** A conversation id that names no record *reads* the whole window: the
+  reader stream, the exports (`/transcript`, `/anchored`, `/handoff`, overridable with
+  `scope=record`) and CLI `context` with no cursor (`--current-record` opts out). Any member id
+  reads it on request (`scope=window`, `context --whole-conversation`). A record id reads exactly
+  that record, as before, and says which part of the window it is (`# WINDOW_PART:`). A
+  conversation linked by compaction alone takes its first record's id as its conversation id;
+  that id keeps naming the record, so the whole window is reached explicitly or from the
+  current record. Writes (star, archive,
   note, title) and cursors (`follow`, `observe`, `--delta`) still land on the current record;
   whole-window `context` still prints `NEXT_CURSOR` / `CURSOR_SOURCE_PATH` for it.
 * **One count.** "Messages from you" is the `[U#]` count — `claude_history`'s `user_turn`
@@ -79,28 +84,35 @@ current record. State is not re-keyed and the scan-cache schema does not move.
 
 ## Measurements (2026-12-08, read-only, real library)
 
-The 29 windows, 56 seams. Real identifiers stay in the maintainer's `_private/`.
+The shipped classifier, run over all 29 windows (85 files, 56 seams, 5,217 user turns). Real
+identifiers stay in the maintainer's `_private/`.
 
-* In all 56 seams the copied rows form one block before the new file's first own row. 14 seams
-  reach back past the previous file, so a copy is matched against every earlier member, not
-  only the predecessor. One window re-copies 839 earlier rows in the middle of a file; row-level
-  tagging hides them and the reader says so where it happens.
+* All 56 seams are proven: the next file always shares rows with the one before. A raw scan
+  found the copied rows in one block before the new file's first own row in all 56. In 14 the
+  copy reaches back past the previous file, so a copy is matched against every earlier member,
+  not only the predecessor.
 * Rows not carried over never reappear in a later file (0 of 56 seams).
+* 55 seams leave something behind: 52 drop exactly one user message, 3 drop two. In 31 of
+  them the dropped message was sent again almost unchanged (similarity ≥ 0.8) at the start of
+  the next file.
 * The last row the next file carried over equals the descriptor's `forkPoint` in 36 of 38
   rewinds; the other two differ only by metadata or attachment rows. The file rule is used
   because it covers every relation, not only rewinds.
-* 52 of the 55 rewind and continuation seams drop exactly one user message, and 3 drop two.
-  Of the 58 dropped messages, 35 were followed by a near copy (similarity ≥ 0.8) at the
-  start of the next file: sent again, not lost.
-* The one compaction seam is two parallel branches. The older file went on for 205 user turns
-  after the point the newer one picked up from. It is reported as "not carried into the next
-  file", never as a rewind.
-* 96 copied rows differ in content from their first copy; all are `attachment` rows. A user,
-  assistant or system row that differs stays visible and is reported as `content_conflict`.
+* One seam, after a compaction, is two branches that ran side by side: the older file went on
+  for 162 user turns after the newer one had started. They stay visible and count; the seam
+  says the files ran side by side. Reading it as a dropped tail would have folded 162 real turns
+  away.
+* 96 copied rows differ in content from their first copy, all `attachment` rows, which are not
+  shown as messages. No user, assistant or system row differs (0 `content_conflict` issues).
+* One file repeats 839 rows of the file before it in the middle of its own history; they are
+  duplicates within that file, which the existing reader already shows once, so none reaches
+  the window (0 late repeats).
 * The 8-file window: 287 MB of raw files; 963 user turns once copies and not-carried rows are
-  excluded; tagging in 0.75 s from the warm history index; Markdown for people 5.8 M
-  characters in 1.9 s; anchored body 5.1 M characters. The web handoff (budget 100,000) keeps
-  U1, compacts U850–U953, keeps U954–U963 verbatim and names U2–U849 as left out, in 3.6 s.
+  excluded. Tagging takes 0.25 s from the warm history index and keeps only per-row roles and
+  a few rows per file; the cache holds one window per conversation, replaced when a file grows.
+  Markdown for people is 5.8 M characters (1.9 s), the anchored body 5.1 M. The web handoff
+  (budget 100,000, no local paths) keeps U1, compacts U850-U953, keeps U954-U963 verbatim and
+  names U2-U849 as left out. Over HTTP the whole-window exports take 3.5-9.3 s.
   Whole-window CLI `context` answers in about 11 s, most of it loading the scan cache.
 
 ## Alternatives and why rejected

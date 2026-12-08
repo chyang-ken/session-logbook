@@ -35,8 +35,9 @@ python3 scripts/session_logbook.py <command> ...
   transcript as context. Expand only necessary `[L#]` evidence with `evidence`.
 - **A conversation that spans several files** (`conversation_parts` above 1 in `recent`,
   `search` or `status`, or a `# WINDOW_PART:` line in `context`): to absorb all of it, run
-  `context <conversation_id>`. That reads the whole window in one reply; a record id reads one
-  file only. See "Conversations saved as several files" below.
+  `context <id> --whole-conversation` with any id of that conversation. That reads the whole
+  window in one reply; without the flag a record id reads one file only. See "Conversations
+  saved as several files" below.
 - **Only the end of a Session (catching up, not absorbing):** add `--last-turns N` to
   `context`, or `--from-turn U13` to resume reading at a turn already seen. Both are bounded
   by the `[U#]` the transcript prints, and the reply reports `TURN_SLICE` and
@@ -57,7 +58,7 @@ python3 scripts/session_logbook.py <command> ...
   A rewind or a resume mints a new record for the same conversation, so each row is a
   conversation's **current** record; `conversation_id` names the conversation, and `id`
   stays the record id every other command takes. `conversation_parts` says how many files
-  the conversation spans; above 1, `context <conversation_id>` reads them all.
+  the conversation spans; above 1, `context <id> --whole-conversation` reads them all.
 - **Unknown Session:** run `search`, show a small candidate set when ambiguous, then use the
   selected ID with `context`. Do not load candidate transcripts during discovery.
 - **Follow or monitor:** first record `NEXT_CURSOR` from `context`; later run
@@ -315,10 +316,14 @@ experiences as one conversation. Each new file opens with a copy of rows from th
 it, and the file before can end with a few rows the new one did not carry over (usually one
 message, often sent again almost unchanged). Logbook reads such a conversation as one window:
 
-- `context <conversation_id>` (no cursor) returns every file once, oldest first. The header
+- `context <id> --whole-conversation` (no cursor), with any id of the conversation, returns
+  every file once, oldest first. A Desktop conversation id (`local_…`) reads this way without
+  the flag; a record id never does, and a conversation linked by compaction alone uses its
+  first record's id, which keeps naming that record. The header
   lists each file as `F1`…`Fn` with its record id, path, time range and `[U#]` range, then one
   `# SEAM:` line per boundary saying what the next file did not carry over and where
-  (`F2 L26120-L26141`). `# READ_SCOPE: whole conversation` marks the reply.
+  (`F2 L26120-L26141`). A seam that says a file "kept going beside it" means the two files ran
+  side by side; both are in the body. `# READ_SCOPE: whole conversation` marks the reply.
 - `[U#]` counts user turns across the whole window, so `--from-turn` and `--last-turns` work
   across files. A turn banner ends `· F<k>`: an `[L#]` under it is a line of file F<k>. A row
   written `[F<k>:L#]` names its own file because it sits under another file's banner.
@@ -329,7 +334,8 @@ message, often sent again almost unchanged). Logbook reads such a conversation a
   lands there, so continue with `follow <current record id> --cursor-line N` as before.
   `follow`, `observe`, `--delta` and any cursor always read one record.
 - `context <conversation_id> --current-record` reads only the current file. `context <record
-  id>` reads exactly that file and prints `# WINDOW_PART: this transcript is F<k> of <n> …`.
+  id>` reads exactly that file and prints `# WINDOW_PART: this transcript is F<k> of <n> …`
+  with the command that reads the whole conversation.
 - `--handoff` fits the whole window with the same rules; the `# FILE` lines stay in the
   header, so a cut is still traceable to its file.
 

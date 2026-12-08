@@ -1253,16 +1253,25 @@ def _window_part_note(item: dict, facts: dict) -> list:
         return []
     return [f"# WINDOW_PART: this transcript is F{index + 1} of {len(records)} files of conversation "
             f"{facts.get('conversation_id')}; read the whole conversation with: "
-            f"context {facts.get('conversation_id')}"]
+            f"context {item.get('id')} --whole-conversation"]
 
 
 def wants_whole_window(args, target) -> bool:
-    """`context <conversation id>` reads the whole window unless a cursor or opt-out says otherwise."""
+    """Whether `context` reads the whole window of a conversation saved as several files.
+
+    `--whole-conversation` asks for it with any id of the conversation. Without it, only an id
+    that names a conversation and no record does: a record id always reads exactly that record.
+    A cursor or `--current-record` keeps the read on one record.
+    """
     if getattr(args, "command", None) != "context" or getattr(args, "current_record", False):
         return False
     if str(getattr(args, "after_line", 0) or 0) not in ("0", "L0") or getattr(args, "cursor_source_path", None):
         return False
-    if not target or server.conversation_index().get(target) in (None, target):
+    if not target:
+        return False
+    if not getattr(args, "whole_conversation", False) and (
+            server.conversation_index().get(target) in (None, target)
+            or server.conversation_for_record(target)):
         return False
     return server.conversation_window(target)[0] is not None
 
@@ -1458,9 +1467,13 @@ def build_parser():
                        help="start at this human turn, spelled as the transcript prints it (U13 or 13)")
     turns.add_argument("--last-turns", type=int, metavar="N",
                        help="keep only the last N human turns and everything after them")
-    context.add_argument("--current-record", action="store_true",
-                         help="for a conversation id whose conversation spans several files, read "
-                              "only its current file (the default reads the whole conversation)")
+    scope = context.add_mutually_exclusive_group()
+    scope.add_argument("--current-record", action="store_true",
+                       help="for a conversation id whose conversation spans several files, read "
+                            "only its current file (the default reads the whole conversation)")
+    scope.add_argument("--whole-conversation", action="store_true",
+                       help="read every file of the conversation this id belongs to as one "
+                            "window; works with a record id or a conversation id")
     context.add_argument("--handoff", action="store_true",
                          help="fit the snapshot into --budget characters for a handoff: recent "
                               "turns verbatim, earlier turns reduced to the user's words and each "

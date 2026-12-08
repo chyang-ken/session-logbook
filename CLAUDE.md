@@ -126,7 +126,8 @@ resolved once, in `antigravity.py`, so no surface can show a branch the conversa
    [`docs/decisions/2026-09-20-conversation-identity.md`](docs/decisions/2026-09-20-conversation-identity.md).
    A Claude conversation of several records also **reads as one window**: every row of every
    member is tagged once by `sources/claude_window.py` (`inherited` = an earlier member already
-   holds it, `not_carried` = the next member did not carry it on, else own), and every reading
+   holds it, `not_carried` = the next member did not carry it on, else own; a tail written
+   after the next member had begun stays own and the seam says `parallel`), and every reading
    surface -- the reader, the exports, the handoff, CLI `context` -- shows those tags instead of
    re-deriving them. Reading a conversation id gives the whole window; reading a record id gives
    exactly that record; writes and cursors still land on the current record. See
@@ -172,7 +173,7 @@ resolved once, in `antigravity.py`, so no surface can show a branch the conversa
 | `GET /api/search?q=…` | multi-word = AND; session title and ID match too | `[{id, conversation_id, conversation_current_id, snippets:[{text, role, term}]}]`; snippets stay per record so anchors remain traceable. Rows an Antigravity in-file rewind abandoned are not searched, matching what the reader shows. With `&limit=N` (and `&cursor=` from the previous page) it searches newest-first and stops once N sessions matched, answering `{hits:[…same rows…], next}`; `next` is null once every record was searched, and the pages concatenate to the unpaged list. The dashboard uses this form so recent matches draw first |
 | `GET /api/stats` | — | `{total, starred, recent, dusty, archived}` counted per **conversation**, so the bar and the list agree |
 | `GET /api/sessions/:id/conversation` | optional `?fingerprint=<seen>`; `:id` may be a conversation id | `{id, project_path, custom_title, title_override, display_title, human_confirmed, note, older_notes, conversation_id, conversation_records, resolved_from_conversation_id?, total_lines, fingerprint, turns:[…]}`; when the file's `fingerprint` (mtime + size) still equals `<seen>`, answers `{id, unchanged: true, fingerprint}` without re-parsing (standalone live refresh). Antigravity adds `rewind_abandoned_rows` + `rewinds` — an in-file rewind is read as live history only, and this is how many raw lines it removed; the reader shows that count. Codex adds `source_files`, `context_complete`, `history_issues`, `forked_from` (a user branch) and `spawned_from` (a sub-agent's spawning session — lineage, never a gap) |
-| `GET /api/sessions/:id/window` | Record or conversation ID of a Claude conversation saved as several records | `{conversation_id, current_id, addressed_part, parts:[{index, id, relation, path, is_current, first_ts, last_ts, user_turns, first_turn_number, first_message, rows:{own, inherited, not_carried}}], seams:[{from_part, to_part, relation, proven, not_carried_user_turns, not_carried_rows, not_carried_first_line, not_carried_last_line, has_reply, resent, repeated_rows, repeated_later_rows}], issues, totals:{parts, user_turns, first_ts, last_ts}}`; 404 for a single-record session. `user_turns` excludes the copy a file opens with and the tail it did not carry on, and is the `[U#]` count the window prints |
+| `GET /api/sessions/:id/window` | Record or conversation ID of a Claude conversation saved as several records | `{conversation_id, current_id, addressed_part, parts:[{index, id, relation, path, is_current, first_ts, last_ts, user_turns, first_turn_number, first_message, rows:{own, inherited, not_carried}}], seams:[{from_part, to_part, relation, proven, parallel, parallel_user_turns, parallel_first_line, parallel_last_line, not_carried_user_turns, not_carried_rows, not_carried_first_line, not_carried_last_line, has_reply, resent, repeated_rows, repeated_later_rows}], issues, totals:{parts, user_turns, first_ts, last_ts}}`; 404 for a single-record session. `user_turns` excludes the copy a file opens with and the tail it did not carry on, and is the `[U#]` count the window prints |
 | `GET /api/sessions/:id/transcript` | optional `?brief=1`; `scope=window\|record` | Markdown export for people to read; secret-shaped strings masked (`X-Redacted` counts them). A conversation ID of a several-record conversation exports the whole window (each record once, in order, every seam named, the tail a file did not carry on kept under its own heading); a record ID exports that record; `scope` overrides either way |
 | `GET /api/sessions/:id/anchored` | `scope=window\|record` | Plain-text transcript with `[L#]` original-line anchors (for agents to read / download); masked like every export. A whole window prints one header listing every file (`F1`…) and seam; a turn banner ends `· F<k>` and a row under another file's banner is written `[F<k>:L#]` |
 | `GET /api/sessions/:id/handoff` | `?for=web\|local`; `scope=window\|record` | The session sized for a reader without the Agent CLI (`sources/handoff.py`). `web`: the Markdown export when it fits `HANDOFF_WEB_BUDGET`, else the anchored transcript compacted and stripped of `[L#]`. `local`: the anchored download, compacted only past `HANDOFF_LOCAL_BUDGET`. Masked; headers `X-Handoff-Mode` (`full`/`compacted`/`truncated`), `X-Handoff-Chars`, `X-Full-Chars`, `X-Handoff-Recent`, `X-Redacted` |
@@ -191,7 +192,8 @@ record and the response says so (`resolved_from_conversation_id`). Writes land o
 current record; un-star also clears every starred member. `id` in a write response is the
 record actually written, `addressed_id` is what the caller asked for. The exception is
 reading a whole conversation: `/transcript`, `/anchored` and `/handoff` export every record of
-a several-record conversation when addressed by its conversation id, and `/window` lists them.
+a several-record conversation when addressed by a conversation id that names no record (or by
+any member id with `scope=window`), and `/window` lists them.
 `/conversation` stays the reader's per-record loader; for a member of such a conversation its
 turns carry `window_role` (`inherited` with `window_origin`, the 1-based file that first holds
 it, or `not_carried`) and the response carries `window: {part, parts}`. A single-record
@@ -250,12 +252,15 @@ Every `<target>` accepts a record ID or a conversation ID. A record ID resolves 
 that record, always. A conversation ID resolves to that conversation's current record, and
 `locate` / `status` report it as `resolved_from_conversation_id`, while `context` / `follow` /
 `evidence` print a `# RESOLVED_FROM_CONVERSATION:` header line. Nothing is ever retargeted
-silently. One reading is wider on purpose: `context <conversation id>` of a Claude conversation
-saved as several files, with no cursor, reads the **whole window** -- one header listing every
+silently. One reading is wider on purpose: `context <id> --whole-conversation` (any id of a
+Claude conversation saved as several files; a conversation id that names no record needs no
+flag), with no cursor, reads the **whole window** -- one header listing every
 file and seam, every record once, `[U#]` counted across the window, `# READ_SCOPE:` saying so,
 and `NEXT_CURSOR` / `CURSOR_SOURCE_PATH` still naming the current record so a later `follow`
 keeps its contract. `--current-record` reads only the current file. `context <record id>` of a
-member reads that file and prints `# WINDOW_PART:` naming the whole. `locate` adds a `window`
+member reads that file and prints `# WINDOW_PART:` with the command that reads the whole. A
+conversation linked by compaction alone takes its first record's id as its conversation id;
+that id keeps naming the record everywhere (CLI, exports, reader). `locate` adds a `window`
 manifest; `recent`, `search` and `status` add `conversation_parts`. `locate` / `status` / `search` / `recent` also report `conversation_id` and, on `status`, the
 per-record `conversation_runtime_observations` (runtime events are unioned at read time and
 never re-keyed).

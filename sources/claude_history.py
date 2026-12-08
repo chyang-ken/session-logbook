@@ -339,18 +339,18 @@ def hidden_lines(path, upto):
                    if row['uuid'] and row['uuid'] not in selected and row['line'] <= int(upto)})
 
 
-def selected_rows(path, include_rewound=False):
-    """`(summary, rows)`: the rows `records` reads, without reading their bodies.
+def selected(path, include_rewound=False):
+    """`(summary, rows, numbers)`: the rows `records` reads, by reference, without their bodies.
 
     In-file copies appear once and rows off the selected branch are dropped unless
-    `include_rewound`. Each row carries `user_turn_number`, the [U#] a reader prints for it,
-    so callers that filter rows (a conversation window) keep one numbering rule.
+    `include_rewound`. `numbers[i]` is the [U#] a reader prints for `rows[i]`. The rows are
+    the index's own dicts: read them, never change them.
     """
     value = summary(Path(path).resolve())
-    selected = None if include_rewound else _selection(value)[0]
+    chosen = None if include_rewound else _selection(value)[0]
     seen = set()
     user_turn = 0
-    rows = []
+    rows, numbers = [], []
     for row in value['rows']:
         key = (row['uuid'], row['hash']) if row['uuid'] else None
         duplicate = key is not None and key in seen
@@ -358,11 +358,22 @@ def selected_rows(path, include_rewound=False):
             seen.add(key)
         if duplicate:
             continue
-        if selected is not None and row['uuid'] and row['uuid'] not in selected:
+        if chosen is not None and row['uuid'] and row['uuid'] not in chosen:
             continue
         user_turn += int(row['user_turn'])
-        rows.append(dict(row, user_turn_number=user_turn))
-    return value, rows
+        rows.append(row)
+        numbers.append(user_turn)
+    return value, rows, numbers
+
+
+def selected_rows(path, include_rewound=False):
+    """`(summary, rows)`: copies of `selected` rows, each carrying its `user_turn_number`.
+
+    Callers that filter rows (a conversation window) renumber these copies and hand them to
+    `read_rows`, so one numbering rule serves every reader.
+    """
+    value, rows, numbers = selected(path, include_rewound=include_rewound)
+    return value, [dict(row, user_turn_number=number) for row, number in zip(rows, numbers)]
 
 
 def read_rows(path, rows, value):

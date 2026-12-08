@@ -47,8 +47,8 @@ python3 scripts/session_logbook.py <command> ...
 - **Known session handed to you:** `context <ID-or-path>`. Read the anchored transcript as
   context; expand only necessary `[L#]` lines with `evidence`.
 - **A conversation saved as several files** (`conversation_parts` above 1, or a
-  `# WINDOW_PART:` line): `context <conversation_id>` reads every file once, oldest first, with
-  one `[U#]` numbering; a record id reads one file. The header's `# FILE F<k>:` lines give each
+  `# WINDOW_PART:` line): `context <id> --whole-conversation` (any id of it) reads every file
+  once, oldest first, with one `[U#]` numbering; without the flag a record id reads one file. The header's `# FILE F<k>:` lines give each
   file's record id for `evidence`; a banner ending `· F<k>` says which file its `[L#]` lines are
   in, and `[F<k>:L#]` names its file itself. `NEXT_CURSOR` stays on the current record.
 - **Only the latest part:** `context <target> --last-turns N`, or `--from-turn U13`. The

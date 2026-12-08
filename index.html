@@ -1994,6 +1994,9 @@
   .conv-window-start { text-align: center; color: var(--text-3); font-size: 12px; margin: 4px 0 14px; }
   .export-scope { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px 8px; border-bottom: 1px solid var(--border-light); font-size: 12px; color: var(--text-2); }
   .export-scope label { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .search-match-record[data-act="open-file"] { cursor: pointer; text-decoration: underline dotted; }
+  .search-match-record[data-act="open-file"]:hover { color: var(--accent); }
+  #conv-find-load-all { cursor: pointer; text-decoration: underline; }
   .conv-rewind-relation { color: var(--text-3); }
   .conv-rewind-current { color: var(--text-1); }
   /* Conversation records on a card: chrome, so mono and quiet (design-system §3). */
@@ -2707,9 +2710,17 @@ let _convWin = null;
 
 function convWindowState(data) {
   const cid = data.conversation_id || data.id;
-  if (!_convWin || _convWin.cid !== cid) {
-    _convWin = {cid, manifest: null, failed: false, pending: null, files: new Map(),
-                from: null, current: null, meta: null, loading: false, onScreen: null, onScreenMeta: null};
+  const currentId = data.conversation_current_id || data.id;
+  const parts = data.window?.parts || 0;
+  const moved = _convWin && _convWin.cid === cid
+    && (_convWin.currentId !== currentId || _convWin.parts !== parts);
+  if (!_convWin || _convWin.cid !== cid || moved) {
+    // A new file started while the window was open: the old file list and the files loaded
+    // against it no longer describe the conversation, so begin again from its new end.
+    if (moved) toast('This conversation continued in a new file; the stream now ends there');
+    _convWin = {cid, currentId, parts, manifest: null, failed: false, pending: null, files: new Map(),
+                html: new Map(), from: null, current: null, meta: null, loading: false,
+                onScreen: null, onScreenMeta: null};
   }
   return _convWin;
 }
@@ -2737,7 +2748,9 @@ function windowRelationPhrase(relation) {
 function windowSeamText(seam, toPart) {
   const title = `Continued in a new file · ${windowDate(toPart?.first_ts)} · ${windowRelationPhrase(seam.relation)}`;
   let detail;
+  const p = seam.parallel_user_turns || 0;
   if (!seam.proven) detail = 'The two files share no record, so nothing is hidden or claimed here.';
+  else if (seam.parallel) detail = `The two files ran side by side: the new file picked up from an earlier point, and the ${p === 1 ? 'last message' : `last ${p} messages`} above ${p === 1 ? 'is' : 'are'} not in it. Both are kept.`;
   else if (!seam.not_carried_rows) detail = 'Everything before this point was carried into the new file.';
   else {
     const n = seam.not_carried_user_turns;
@@ -2750,6 +2763,7 @@ function windowSeamText(seam, toPart) {
 }
 
 function windowRailSeam(seam) {
+  if (seam?.parallel) return '⇉ new file · ran side by side';
   const n = seam?.not_carried_user_turns || 0;
   if (!seam?.proven || !n) return '↻ new file';
   return seam.resent ? `↶ new file · ${n} sent again` : `↶ new file · ${n} not carried`;
@@ -2764,7 +2778,7 @@ function windowFileListText(manifest) {
     lines.push(`    ${p.first_ts || '?'} to ${p.last_ts || '?'} · ${p.user_turns} user messages`);
   }
   lines.push('Each file opens with a copy of rows from the files before it: skip a row whose uuid you have already read. Where a file stops, its last rows may not have been carried into the next file.');
-  lines.push(`With the session-logbook skill, read the whole conversation at once: context ${manifest.conversation_id}`);
+  lines.push(`With the session-logbook skill, read the whole conversation at once: context ${manifest.current_id} --whole-conversation`);
   return lines.join('\n');
 }
 
@@ -2854,11 +2868,19 @@ function windowBodyHtml(win, data, stream) {
     html += `<div class="conv-window-start">Start of the conversation · ${escapeHtml(windowDate(m?.parts?.[0]?.first_ts))}</div>`;
   }
   for (let k = from; k <= current; k++) {
-    const partData = k === current ? data : win.files.get(m?.parts?.[k]?.id);
+    if (k === current) { html += windowPartHtml(data, k, from).html; continue; }
+    const partData = win.files.get(m?.parts?.[k]?.id);
     if (!partData) continue;
-    const part = windowPartHtml(partData, k, from);
-    html += part.html;
-    if (k < current) html += windowSeamHtml(m, k, part.tail);
+    // An earlier file does not change while it is on screen, so a live redraw of the current
+    // file reuses its HTML instead of rendering hundreds of turns again.
+    const key = `${partData.id}|${from}|${typeof _convRaw !== 'undefined' && _convRaw ? 1 : 0}`;
+    let cached = win.html?.get(key);
+    if (cached === undefined) {
+      const part = windowPartHtml(partData, k, from);
+      cached = part.html + windowSeamHtml(m, k, part.tail);
+      win.html?.set(key, cached);
+    }
+    html += cached;
   }
   return html;
 }
@@ -2913,10 +2935,12 @@ async function windowJump(k) {
   if (target && body) body.scrollTop = target.offsetTop - body.offsetTop - 12;
 }
 
-// Open the whole conversation as a stream, positioned at file `k` (0-based).
-function windowOpenStream(cid, k) {
-  if (_convStandalone) location.assign(`/?session=${encodeURIComponent(cid)}&part=${k + 1}`);
-  else openConversation(cid, {windowPart: k});
+// Open the whole conversation as a stream, positioned at file `k` (0-based). The stream is
+// opened by its current file's id: a conversation linked by compaction alone takes its first
+// file's id as its conversation id, and that id keeps naming the first file.
+function windowOpenStream(currentId, k) {
+  if (_convStandalone) location.assign(`/?session=${encodeURIComponent(currentId)}&part=${k + 1}`);
+  else openConversation(currentId, {windowPart: k});
 }
 
 // The file timeline beside the stream. It appears once the file list has arrived.
@@ -2951,7 +2975,7 @@ function renderWindowRail(win, data, stream) {
   rail.querySelectorAll('[data-rail-part]').forEach(el => el.addEventListener('click', () => {
     const k = Number(el.dataset.railPart);
     if (stream) windowJump(k);
-    else windowOpenStream(m.conversation_id || data.conversation_id, k);
+    else windowOpenStream(m.current_id || data.conversation_current_id, k);
   }));
   if (stream) {
     // The timeline marks the file at the top of the view.
@@ -4031,7 +4055,9 @@ function renderCard(m) {
         const files = conversationRecords(m);
         const fileIndex = files.findIndex(r => r.id === s.record_id);
         const record = s.from_older_record
-          ? `<span class="search-match-record" title="Matched in an earlier file of this conversation: ${escapeHtml(s.record_id || '')}">${fileIndex >= 0 ? `FILE ${fileIndex + 1} OF ${files.length}` : `EARLIER FILE ${escapeHtml(shortId(s.record_id))}`}</span>`
+          ? (fileIndex >= 0
+            ? `<span class="search-match-record" data-act="open-file" data-part="${fileIndex}" role="button" title="Open the conversation at file ${fileIndex + 1}: ${escapeHtml(s.record_id || '')}">FILE ${fileIndex + 1} OF ${files.length}</span>`
+            : `<span class="search-match-record" title="Matched in an earlier file of this conversation: ${escapeHtml(s.record_id || '')}">EARLIER FILE ${escapeHtml(shortId(s.record_id))}</span>`)
           : '';
         return `<div class="search-match">${record}${role}${highlightTerms(escapeHtml(s.text), state.q)}</div>`;
       }).join('')}</div>`
@@ -4134,7 +4160,7 @@ function renderCard(m) {
         <span class="card-sid-wrap">
           ${sourceChip}
           <span class="card-sid" data-act="copy-id" data-tooltip="Click to copy session ID">${escapeHtml(m.id)}</span>
-          <button class="sid-link-btn" data-act="copy-path" data-tooltip="${m.source === 'codex' ? 'Copy latest segment path' : 'Copy source reference'}" aria-label="${m.source === 'codex' ? 'Copy latest segment path' : 'Copy source reference'}">${ICONS.link}</button>
+          <button class="sid-link-btn" data-act="copy-path" data-tooltip="${m.source === 'codex' ? 'Copy latest segment path' : isMultiRecord(m) ? `Copy file list (${conversationRecords(m).length} files)` : 'Copy source reference'}" aria-label="${m.source === 'codex' ? 'Copy latest segment path' : isMultiRecord(m) ? 'Copy file list' : 'Copy source reference'}">${ICONS.link}</button>
           <button class="sid-link-btn" data-act="copy-link" data-tooltip="Copy shareable link" aria-label="Copy shareable link">${ICONS.share}</button>
         </span>
         <span class="time-tag ${stopClass}${isFresh ? ' fresh' : ''}" title="${escapeHtml(activityISO(m))}${stopTitle ? ' · ' + escapeHtml(stopTitle) : ''}">${relTime(activityISO(m))}</span>
@@ -4290,8 +4316,25 @@ function bindCardEvents(cards = document.querySelectorAll('.card')) {
       const m = findItem(id);
       const path = m?.jsonl_path;
       if (!path) { toast('No source reference'); return; }
+      if (isMultiRecord(m) && (m.source || 'claude') === 'claude') {
+        // A conversation saved as several files: hand over every file in order, with how to
+        // read them, not only the newest one.
+        fetch(`/api/sessions/${encodeURIComponent(id)}/window`)
+          .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
+          .then(manifest => navigator.clipboard.writeText(windowFileListText(manifest))
+            .then(() => toast(`Copied the list of all ${manifest.parts.length} files`), () => toast('Copy failed')))
+          .catch(() => navigator.clipboard.writeText(path)
+            .then(() => toast("Couldn't read the file list; copied the latest file's path"), () => toast('Copy failed')));
+        return;
+      }
       navigator.clipboard.writeText(path).then(() => toast('Copied source reference'), () => toast('Copy failed'));
     });
+    // A search hit found in an earlier file opens the whole conversation at that file.
+    card.querySelectorAll('[data-act="open-file"]').forEach(el => el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      // The card's id is the conversation's current file, which opens as the whole stream.
+      openConversation(id, {windowPart: Number(el.dataset.part)});
+    }));
     // Copy a shareable direct link (/?session=<id>), using location.origin to capture the current host:port.
     // A conversation made of several records is linked by its conversation id, so the link keeps
     // opening the right transcript after the next rewind; a single record keeps its own id.
@@ -5462,6 +5505,7 @@ function renderConv(data, meta) {
         <label class="conv-find-scope-opt"><input type="checkbox" id="conv-find-scope-user" checked> user</label>
         <label class="conv-find-scope-opt"><input type="checkbox" id="conv-find-scope-assistant" checked> assistant</label>
       </span>
+      ${winStream && (win.from ?? data.window.part - 1) > 0 ? `<span class="conv-find-hint">searches the files on screen · <a id="conv-find-load-all" role="button">load all ${data.window.parts} files</a></span>` : ''}
       <span class="conv-find-hint">Enter next · Shift+Enter prev</span>
     </div>
     ${detailHtml}`;
@@ -5633,9 +5677,25 @@ function renderConv(data, meta) {
   });
 
   // Consecutive tool turns merge into one group (convTurnsHtml). In a window, the stream holds
-  // every loaded file with a seam card between files (windowBodyHtml).
-  body.innerHTML = (win ? windowBodyHtml(win, data, winStream) : convTurnsHtml(data.turns))
-    || '<div class="empty">— no conversation content —</div>';
+  // every loaded file with a seam card between files (windowBodyHtml). A live update of the
+  // stream only redraws the current file: the earlier files on screen have not changed, and
+  // re-parsing them made every update of a long conversation stall the page for a second.
+  const windowKey = win && winStream
+    ? [win.cid, win.from, _convRaw ? 1 : 0, win.files.size, win.manifest ? 1 : 0].join('|') : '';
+  const currentPart = windowKey && body.dataset?.windowKey === windowKey
+    ? body.querySelector?.(`#conv-part-${data.window.parts}`) : null;
+  let bindRoot = body;
+  if (currentPart) {
+    const holder = document.createElement('div');
+    holder.innerHTML = windowPartHtml(data, data.window.parts - 1,
+      Math.min(win.from ?? data.window.parts - 1, data.window.parts - 1)).html;
+    bindRoot = holder.firstElementChild;
+    currentPart.replaceWith(bindRoot);
+  } else {
+    body.innerHTML = (win ? windowBodyHtml(win, data, winStream) : convTurnsHtml(data.turns))
+      || '<div class="empty">— no conversation content —</div>';
+    if (body.dataset) body.dataset.windowKey = windowKey;
+  }
 
   // Number user turns + add anchors (for navigation jumps). A turn folded aside -- repeated from
   // a file not on screen, or not carried into the next file -- is not a stop for navigation.
@@ -5655,8 +5715,8 @@ function renderConv(data, meta) {
     navigator.clipboard.writeText(e.currentTarget.dataset.copyPath).then(() => toast('Copied source reference'), () => toast('Copy failed'));
   }));
 
-  // Bind tool collapse events
-  body.querySelectorAll('.conv-tool-head').forEach(el => {
+  // Bind tool collapse events (only on what was just drawn: kept files keep their bindings)
+  bindRoot.querySelectorAll('.conv-tool-head').forEach(el => {
     el.addEventListener('click', () => el.closest('.conv-tool').classList.toggle('open'));
   });
 
@@ -5665,7 +5725,7 @@ function renderConv(data, meta) {
   //   - clicking links / buttons lets native interaction take priority (markdown render produces <a>)
   //   - don't trigger fold while text is selected (user is selecting content to copy, don't destroy the selection)
   //   - mark.conv-find-active: the current search-highlight hit; clicking it usually means stopping there to read, so don't fold
-  body.querySelectorAll('.conv-foldable').forEach(el => {
+  bindRoot.querySelectorAll('.conv-foldable').forEach(el => {
     el.addEventListener('click', (e) => {
       if (e.target.closest('a, button, [role="button"], input, textarea, mark.conv-find-active')) return;
       const sel = window.getSelection();
@@ -5685,13 +5745,14 @@ function renderConv(data, meta) {
   if (win) {
     renderWindowRail(win, data, winStream);
     head.querySelector('#conv-window-open')?.addEventListener('click', () =>
-      windowOpenStream(data.conversation_id || data.id, data.window.part - 1));
+      windowOpenStream(data.conversation_current_id || data.id, data.window.part - 1));
     head.querySelector('#conv-copy-file-list')?.addEventListener('click', () => {
       if (!win.manifest) return;
       navigator.clipboard.writeText(windowFileListText(win.manifest))
         .then(() => toast(`Copied the list of all ${win.manifest.parts.length} files`), () => toast('Copy failed'));
     });
     body.querySelector('#conv-load-earlier')?.addEventListener('click', () => windowLoadEarlier(win.from - 1));
+    head.querySelector('#conv-find-load-all')?.addEventListener('click', () => windowLoadEarlier(0));
     if (winStream && !body._windowWheelBound) {
       // Scrolling up past the top of the stream loads the file before it.
       body._windowWheelBound = true;
@@ -6863,6 +6924,17 @@ async function convLivePoll() {
     // The user may close, switch, search, or select text while the request is in flight.
     if (generation !== _convLiveGeneration || convLivePaused()) return;
     if (!data.unchanged && data.fingerprint !== _convLiveFingerprint) {
+      // The stream of a conversation saved as several files ends at its current file. When that
+      // file stops being current, follow the conversation to its new file instead of turning the
+      // stream into a view of one older file; the next poll draws it (convWindowState says why).
+      const shown = _convWin?.onScreen;
+      const wasStream = !!(shown && shown.window && shown.window.part === shown.window.parts && shown.id === data.id);
+      if (wasStream && data.conversation_current_id && data.conversation_current_id !== data.id) {
+        _convLiveId = data.conversation_current_id;
+        _convLiveFingerprint = null;
+        _convLiveWasCurrent = true;
+        return;
+      }
       const snap = captureConvUiState($conv.querySelector('.conv-body'));
       renderConv(data, _convStandalone ? null : findItem(data.id));
       restoreConvUiState($conv.querySelector('.conv-body'), snap);

@@ -1728,7 +1728,9 @@ def conversation_window(target):
     is gone, a read that fails -- answers `(None, facts, None)`, and callers keep their
     single-record behaviour. See sources/claude_window.py.
     """
-    record_id = conversation_index().get(target) or target
+    # A record id is tried first and is never overridden: a conversation linked by compaction
+    # alone takes its first record's id as its conversation id, and that id still names the record.
+    record_id = target if conversation_for_record(target) else (conversation_index().get(target) or target)
     facts = conversation_for_record(record_id)
     records = (facts or {}).get("conversation_records") or []
     if len(records) < 2:
@@ -1756,15 +1758,21 @@ def export_window(sid, qs):
     scope = (qs.get("scope") or [""])[0]
     if scope == "record":
         return None, None
-    is_conversation_id = conversation_index().get(sid) not in (None, sid)
+    # Only an id that names no record reads as the whole conversation by default; an id that is
+    # both (a conversation linked by compaction alone) keeps naming its record.
+    is_conversation_id = (conversation_index().get(sid) not in (None, sid)
+                          and not conversation_for_record(sid))
     if scope != "window" and not is_conversation_id:
         return None, None
     window, facts, _ = conversation_window(sid)
     return (window, (facts or {}).get("conversation_id")) if window else (None, None)
 
 
-def window_markdown(window, conversation_id=None, include_not_carried=True):
-    """The whole window as Markdown for people: every record once, in order, seams named."""
+def window_markdown(window, conversation_id=None, include_not_carried=True, with_paths=True):
+    """The whole window as Markdown for people: every record once, in order, seams named.
+
+    `with_paths=False` leaves local file paths out, for a copy that leaves the machine.
+    """
     facts = window.manifest(conversation_id)
     totals, n = facts["totals"], len(window.parts)
     out = [f"# Conversation window {conversation_id or ''}\n"
@@ -1777,7 +1785,7 @@ def window_markdown(window, conversation_id=None, include_not_carried=True):
     for k, part in enumerate(facts["parts"]):
         out.append(f"# File {k + 1} of {n}{' (current)' if part['is_current'] else ''}: "
                    f"{part['first_ts'] or '?'} -> {part['last_ts'] or '?'}, {part['user_turns']} user turns\n"
-                   f"Session {part['id']} {part['path']}\n")
+                   f"Session {part['id']}" + (f" {part['path']}" if with_paths else "") + "\n")
         body, _ = transcript_body(Path(part["path"]), records=window.feed(k))
         out.append(body)
         if k == n - 1:
@@ -1792,21 +1800,22 @@ def window_markdown(window, conversation_id=None, include_not_carried=True):
     return "\n".join(out)
 
 
-def window_anchored_download(window, conversation_id=None):
+def window_anchored_download(window, conversation_id=None, with_paths=True):
     """The window as one anchored file for a tool on this machine."""
-    return window.header(conversation_id) + "\n\n" + window.render_anchored()
+    return window.header(conversation_id, with_paths=with_paths) + "\n\n" + window.render_anchored()
 
 
 def window_handoff_text(window, conversation_id=None, reader="web"):
     """`handoff_text` for a whole window; same budgets, same fitting, one header for all files."""
     if reader == "local":
         return handoff.fit(window_anchored_download(window, conversation_id), HANDOFF_LOCAL_BUDGET)
-    markdown = window_markdown(window, conversation_id, include_not_carried=False)
+    # A web chat cannot open local files, so no local path goes into its copy.
+    markdown = window_markdown(window, conversation_id, include_not_carried=False, with_paths=False)
     if len(markdown) <= HANDOFF_WEB_BUDGET:
         return markdown, {"mode": "full", "budget": HANDOFF_WEB_BUDGET,
                           "chars": len(markdown), "full_chars": len(markdown)}
     head_room = 400
-    text, info = handoff.fit(window_anchored_download(window, conversation_id),
+    text, info = handoff.fit(window_anchored_download(window, conversation_id, with_paths=False),
                              HANDOFF_WEB_BUDGET - head_room, anchored=False)
     head = (f"# HANDOFF of a Claude Code conversation saved as {len(window.parts)} files"
             + (", shortened to fit a chat window" if info["mode"] != "full" else "")
@@ -4330,8 +4339,11 @@ class Handler(BaseHTTPRequestHandler):
                 elif pi_source.is_pi_path(jsonl):
                     conv = pi_source.extract_conversation(jsonl, parent_id=conversation.get('branch_parent_id'))
                 else:
-                    window, _, part_index = conversation_window(record_id)
-                    if window is not None and window.parts[part_index]['path'] != str(Path(jsonl).resolve()):
+                    window, _, _ = conversation_window(record_id)
+                    # Tag the file actually served: an id can name a record and a conversation.
+                    part_index = next((k for k, part in enumerate(window.parts)
+                                       if part['path'] == str(Path(jsonl).resolve())), None) if window else None
+                    if part_index is None:
                         window = None
                     conv = _read_while_written(
                         lambda: extract_conversation(jsonl, include_rewound=include_rewound,

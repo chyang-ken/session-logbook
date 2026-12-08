@@ -19,6 +19,11 @@ Each row of each member record gets exactly one role:
   client's relation label (rewind, continuation, compaction) is reported as recorded.
 * ``own``: everything else.
 
+One exception keeps real history visible. When member k+1 had already started before the
+last of those rows was written, the two files ran side by side rather than one replacing the
+other's end (seen once, after a compaction: 205 user turns kept going in the older file). The
+rows stay ``own`` and the seam says ``parallel``.
+
 Fail open: when member k shares no row with member k+1 the seam is unproven, and no row of
 member k is marked ``not_carried``. Titles, timestamps and copied text are never evidence of
 membership; this module is only called for records `session_identity` already grouped.
@@ -44,6 +49,8 @@ FIRST_MESSAGE_CHARS = 200
 RESENT_RATIO = 0.8
 RESENT_COMPARE_CHARS = 2_000
 
+# One window per conversation: a live current file changes on every append, and each change
+# replaces that conversation's entry instead of adding one.
 _CACHE = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 _CACHE_SIZE = 16
@@ -58,23 +65,13 @@ def _read_row(path, row):
         return normalize_record(json.loads(stream.read(row['end'] - row['offset'])))
 
 
-def _user_text(path, row):
-    try:
-        return anchored_user_text(_read_row(path, row)) or ''
-    except (OSError, ValueError):
-        return ''
-
-
-def _timestamp(path, row):
-    try:
-        value = _read_row(path, row).get('timestamp')
-    except (OSError, ValueError):
-        return None
-    return value if isinstance(value, str) and value else None
-
-
 class Window:
-    """The members of one conversation, oldest first, with every row's role."""
+    """The members of one conversation, oldest first, with every row's role.
+
+    Only small facts are kept: the per-row roles of inherited and not-carried rows, and a
+    handful of rows (by reference to the history index) per part. Row bodies are read on
+    demand.
+    """
 
     def __init__(self, members):
         # members: [{'id', 'relation', 'path'}] oldest first, current last.
@@ -83,14 +80,30 @@ class Window:
         self.issues = []
         self.roles = []         # per part: {line: 'inherited' | 'not_carried'}; absent = own
         self.origins = []       # per part: {line: 1-based part that first holds an inherited row}
+        self._parallel = {}     # k -> (first line, last line) of rows that ran beside part k+1
+        self._read_cache = {}
         self._classify()
-        self._selected = [claude_history.selected_rows(part['path'])[1] for part in self.parts]
-        self.user_turns = []    # per part: own turns, the not-carried tail excluded
-        for k, rows in enumerate(self._selected):
-            roles = self.roles[k]
-            self.user_turns.append(sum(1 for row in rows if row['user_turn'] and row['line'] not in roles))
+        self._facts = [self._part_rows(k) for k in range(len(self.parts))]
+        self.user_turns = [facts['user_turns'] for facts in self._facts]
         self.offsets = [sum(self.user_turns[:k]) for k in range(len(self.parts))]
         self.seams = [self._seam(k) for k in range(len(self.parts) - 1)]
+
+    # ---- reading rows --------------------------------------------------------------
+    def _row(self, k, row):
+        key = (k, row['line'])
+        if key not in self._read_cache:
+            try:
+                self._read_cache[key] = _read_row(self.parts[k]['path'], row)
+            except (OSError, ValueError):
+                self._read_cache[key] = {}
+        return self._read_cache[key]
+
+    def _timestamp(self, k, row):
+        value = self._row(k, row).get('timestamp') if row else None
+        return value if isinstance(value, str) and value else None
+
+    def _user_text(self, k, row):
+        return (anchored_user_text(self._row(k, row)) or '') if row else ''
 
     # ---- classification ------------------------------------------------------------
     def _classify(self):
@@ -125,9 +138,20 @@ class Window:
             cut = max(carried)
             self._carried_cut.append(cut)
             roles = self.roles[k]
-            for row in value['rows']:
-                if row['line'] > cut and row['line'] not in roles:
-                    roles[row['line']] = 'not_carried'
+            tail = [row for row in value['rows'] if row['line'] > cut and row['line'] not in roles]
+            if tail and self._ran_beside(k, tail):
+                self._parallel[k] = (tail[0]['line'], tail[-1]['line'])
+                continue
+            for row in tail:
+                roles[row['line']] = 'not_carried'
+
+    def _ran_beside(self, k, tail):
+        """True when part k+1 had begun before part k's tail ended: two live branches."""
+        last = next((self._timestamp(k, row) for row in reversed(tail) if row['uuid']), None)
+        nxt = self.values[k + 1]['rows']
+        first_own = next((row for row in nxt if row['uuid'] and row['line'] not in self.roles[k + 1]), None)
+        started = self._timestamp(k + 1, first_own)
+        return bool(last and started and started < last)
 
     def role(self, k, line):
         return self.roles[k].get(line, 'own')
@@ -136,61 +160,82 @@ class Window:
         """The 1-based part that first holds an inherited row of part k, else None."""
         return self.origins[k].get(line)
 
+    def _part_rows(self, k):
+        """The few rows and counts the facts need, from one pass over part k's selected rows."""
+        _, rows, _ = claude_history.selected(self.parts[k]['path'])
+        roles = self.roles[k]
+        facts = {'user_turns': 0, 'first_own': None, 'last_own': None, 'first_user': None,
+                 'counts': {'own': 0, 'inherited': 0, 'not_carried': 0},
+                 'dropped_first': None, 'dropped_last': None, 'dropped_rows': 0,
+                 'dropped_users': 0, 'dropped_last_user': None, 'dropped_reply': False,
+                 'parallel_users': 0, 'late_repeats': 0}
+        parallel = self._parallel.get(k)
+        for row in rows:
+            role = roles.get(row['line'], 'own')
+            if row['uuid']:
+                facts['counts'][role] += 1
+            if role == 'not_carried':
+                facts['dropped_first'] = facts['dropped_first'] or row
+                facts['dropped_last'] = row
+                facts['dropped_rows'] += 1
+                if row['user_turn']:
+                    facts['dropped_users'] += 1
+                    facts['dropped_last_user'] = row
+                facts['dropped_reply'] = facts['dropped_reply'] or row['type'] == 'assistant'
+                continue
+            if role == 'inherited':
+                if facts['first_own'] is not None and row['type'] in RENDERED_TYPES:
+                    facts['late_repeats'] += 1
+                continue
+            if row['user_turn']:
+                facts['user_turns'] += 1
+                facts['first_user'] = facts['first_user'] or row
+                if parallel and parallel[0] <= row['line'] <= parallel[1]:
+                    facts['parallel_users'] += 1
+            if row['uuid']:
+                facts['first_own'] = facts['first_own'] or row
+                facts['last_own'] = row
+        return facts
+
     # ---- facts ---------------------------------------------------------------------
     def _seam(self, k):
         """How part k+1 follows part k (0-based k)."""
-        nxt = self.parts[k + 1]
-        cut = self._carried_cut[k]
-        rows = self._selected[k]
-        dropped = [row for row in rows if self.roles[k].get(row['line']) == 'not_carried']
-        dropped_users = [row for row in dropped if row['user_turn']]
-        seam = {'from_part': k + 1, 'to_part': k + 2, 'relation': nxt.get('relation'),
-                'proven': cut is not None,
-                'not_carried_user_turns': len(dropped_users),
-                'not_carried_rows': len(dropped),
-                'not_carried_first_line': dropped[0]['line'] if dropped else None,
-                'not_carried_last_line': dropped[-1]['line'] if dropped else None,
-                'has_reply': any(row['type'] == 'assistant' for row in dropped),
+        facts, nxt = self._facts[k], self._facts[k + 1]
+        dropped_first, dropped_last = facts['dropped_first'], facts['dropped_last']
+        parallel = self._parallel.get(k)
+        seam = {'from_part': k + 1, 'to_part': k + 2, 'relation': self.parts[k + 1].get('relation'),
+                'proven': self._carried_cut[k] is not None,
+                'parallel': parallel is not None,
+                'parallel_user_turns': facts['parallel_users'] if parallel else 0,
+                'parallel_first_line': parallel[0] if parallel else None,
+                'parallel_last_line': parallel[1] if parallel else None,
+                'not_carried_user_turns': facts['dropped_users'],
+                'not_carried_rows': facts['dropped_rows'],
+                'not_carried_first_line': dropped_first['line'] if dropped_first else None,
+                'not_carried_last_line': dropped_last['line'] if dropped_last else None,
+                'has_reply': facts['dropped_reply'],
                 'resent': False,
-                'repeated_rows': sum(1 for role in self.roles[k + 1].values() if role == 'inherited'),
-                'repeated_later_rows': self._late_repeats(k + 1)}
-        if dropped_users:
-            first_new = next((row for row in self._selected[k + 1]
-                              if row['user_turn'] and self.role(k + 1, row['line']) == 'own'), None)
-            if first_new is not None:
-                before = _user_text(self.parts[k]['path'], dropped_users[-1])[:RESENT_COMPARE_CHARS]
-                after = _user_text(nxt['path'], first_new)[:RESENT_COMPARE_CHARS]
-                seam['resent'] = bool(before and after) and (
-                    difflib.SequenceMatcher(None, before, after).ratio() >= RESENT_RATIO)
+                'repeated_rows': nxt['counts']['inherited'],
+                'repeated_later_rows': nxt['late_repeats']}
+        if facts['dropped_last_user'] is not None and nxt['first_user'] is not None:
+            before = self._user_text(k, facts['dropped_last_user'])[:RESENT_COMPARE_CHARS]
+            after = self._user_text(k + 1, nxt['first_user'])[:RESENT_COMPARE_CHARS]
+            seam['resent'] = bool(before and after) and (
+                difflib.SequenceMatcher(None, before, after).ratio() >= RESENT_RATIO)
         return seam
 
-    def _late_repeats(self, k):
-        """Inherited rows after the first own row: a copy in the middle of the file."""
-        rows = [row for row in self._selected[k] if row['uuid']]
-        first_own = next((row['line'] for row in rows if self.role(k, row['line']) == 'own'), None)
-        if first_own is None:
-            return 0
-        return sum(1 for row in rows if row['line'] > first_own
-                   and self.role(k, row['line']) == 'inherited' and row['type'] in RENDERED_TYPES)
-
     def part_facts(self, k):
-        part, rows = self.parts[k], self._selected[k]
-        own = [row for row in rows if self.role(k, row['line']) == 'own' and row['uuid']]
-        first_user = next((row for row in own if row['user_turn']), None)
-        first_message = _user_text(part['path'], first_user) if first_user else ''
-        counts = {'own': 0, 'inherited': 0, 'not_carried': 0}
-        for row in rows:
-            if row['uuid']:
-                counts[self.role(k, row['line'])] += 1
+        part, facts = self.parts[k], self._facts[k]
+        first_message = self._user_text(k, facts['first_user'])
         return {'index': k + 1, 'id': part['id'], 'relation': part.get('relation'),
                 'path': part['path'], 'is_current': k == len(self.parts) - 1,
-                'first_ts': _timestamp(part['path'], own[0]) if own else None,
-                'last_ts': _timestamp(part['path'], own[-1]) if own else None,
+                'first_ts': self._timestamp(k, facts['first_own']),
+                'last_ts': self._timestamp(k, facts['last_own']),
                 'user_turns': self.user_turns[k],
                 'first_turn_number': self.offsets[k] + 1 if self.user_turns[k] else None,
                 'first_message': (first_message[:FIRST_MESSAGE_CHARS] +
                                   ('…' if len(first_message) > FIRST_MESSAGE_CHARS else '')),
-                'rows': counts}
+                'rows': dict(facts['counts'])}
 
     def manifest(self, conversation_id=None):
         parts = [self.part_facts(k) for k in range(len(self.parts))]
@@ -205,7 +250,7 @@ class Window:
     def feed(self, k, roles=('own',)):
         """`(line, record)` pairs of part k in the given roles, numbered across the window."""
         part = self.parts[k]
-        value, rows = claude_history.selected_rows(part['path'])
+        value, rows, _ = claude_history.selected(part['path'])
         picked, number = [], self.offsets[k]
         for row in rows:
             role = self.role(k, row['line'])
@@ -248,6 +293,12 @@ class Window:
         if not seam['proven']:
             return text + (f" The two files share no record, so what F{seam['from_part']} "
                            "did not carry over cannot be determined.")
+        if seam.get('parallel'):
+            n = seam['parallel_user_turns']
+            return text + (f" F{seam['from_part']} kept going beside it: "
+                           f"L{seam['parallel_first_line']}-L{seam['parallel_last_line']} "
+                           f"({n} user turn{'s' if n != 1 else ''}) is not in F{seam['to_part']}; "
+                           "both are shown.")
         n = seam['not_carried_user_turns']
         if seam['not_carried_rows']:
             span = f"L{seam['not_carried_first_line']}-L{seam['not_carried_last_line']}"
@@ -259,8 +310,12 @@ class Window:
             text += f" Everything in F{seam['from_part']} was carried over."
         return text
 
-    def header(self, conversation_id=None):
-        """Self-describing header for a window download or a whole-window CLI snapshot."""
+    def header(self, conversation_id=None, with_paths=True):
+        """Self-describing header for a window download or a whole-window CLI snapshot.
+
+        `with_paths=False` is for a reader that cannot open local files (a web chat): the
+        files are still listed, by record id, but no local path leaves the machine.
+        """
         facts = self.manifest(conversation_id)
         totals = facts['totals']
         lines = [
@@ -280,7 +335,7 @@ class Window:
             turns = (f"U{part['first_turn_number']}-U{part['first_turn_number'] + part['user_turns'] - 1}"
                      if part['user_turns'] else 'no user turns')
             lines.append(f"# FILE F{part['index']}{' (current)' if part['is_current'] else ''}: "
-                         f"{part['id']} {part['path']}")
+                         f"{part['id']}" + (f" {part['path']}" if with_paths else ''))
             lines.append(f"#   {part['first_ts'] or '?'} -> {part['last_ts'] or '?'} · {turns}"
                          + (f" · first message: {json.dumps(part['first_message'], ensure_ascii=False)}"
                             if part['first_message'] else ''))
@@ -290,18 +345,23 @@ class Window:
 
 
 def build(members):
-    """A `Window` for `members` (oldest first), reused while none of the files change."""
+    """A `Window` for `members` (oldest first), reused while none of the files change.
+
+    The cache holds one window per conversation (its member ids): a newer signature replaces
+    the entry, so a live file that grows on every poll never piles up windows.
+    """
     members = [dict(member) for member in members]
-    key = tuple((m['id'], m.get('relation'), str(Path(m['path']).resolve()),
-                 json.dumps(claude_history.summary(m['path'])['signature'])) for m in members)
+    identity = tuple((m['id'], m.get('relation'), str(Path(m['path']).resolve())) for m in members)
+    signature = tuple(json.dumps(claude_history.summary(path)['signature']) for _, _, path in identity)
     with _CACHE_LOCK:
-        cached = _CACHE.get(key)
-        if cached is not None:
-            _CACHE.move_to_end(key)
-            return cached
+        cached = _CACHE.get(identity)
+        if cached is not None and cached[0] == signature:
+            _CACHE.move_to_end(identity)
+            return cached[1]
     window = Window(members)
     with _CACHE_LOCK:
-        _CACHE[key] = window
+        _CACHE[identity] = (signature, window)
+        _CACHE.move_to_end(identity)
         while len(_CACHE) > _CACHE_SIZE:
             _CACHE.popitem(last=False)
     return window

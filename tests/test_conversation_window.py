@@ -155,6 +155,48 @@ class ClassificationTests(WindowFixture):
         self.assertEqual(w.issues, [{"reason": "content_conflict", "part": 2, "line": 1, "first_part": 1}])
 
 
+class ParallelAndCacheTests(WindowFixture):
+    def test_a_tail_written_after_the_next_file_began_stays_visible_as_parallel(self):
+        # The older file keeps going after the newer one already started: two live branches,
+        # not a rewind. Nothing is folded away and the seam says so.
+        late_tail = [row("user", "Kept going in the older file", 30, R1, "u-late", "u-a2"),
+                     row("assistant", "Still here", 31, R1, "u-late-a", "u-late")]
+        older = write(self.directory, R1, F1_SHARED + late_tail)
+        w = claude_window.build([{"id": R1, "relation": None, "path": older},
+                                 {"id": R2, "relation": "compaction-continuation", "path": self.paths[R2]}])
+        self.assertNotIn("not_carried", w.roles[0].values())
+        seam = w.seams[0]
+        self.assertTrue(seam["parallel"])
+        self.assertEqual((seam["parallel_user_turns"], seam["not_carried_user_turns"]), (1, 0))
+        self.assertEqual(w.user_turns[0], 3)
+        self.assertIn("kept going beside it", w.describe_seam(seam))
+        self.assertIn("Kept going in the older file", w.render_anchored())
+
+    def test_a_tail_written_before_the_next_file_began_is_not_parallel(self):
+        self.assertFalse(self.window().seams[0]["parallel"])
+
+    def test_the_web_header_lists_files_without_local_paths(self):
+        w = self.window()
+        self.assertIn(str(self.paths[R1].resolve()), w.header(CONVERSATION))
+        self.assertNotIn(str(self.root), w.header(CONVERSATION, with_paths=False))
+        self.assertIn(f"# FILE F1: {R1}", w.header(CONVERSATION, with_paths=False))
+        with mock.patch.object(server, "HANDOFF_WEB_BUDGET", 2_000):
+            text, _ = server.window_handoff_text(w, CONVERSATION, "web")
+        self.assertNotIn(str(self.root), text)
+        text, _ = server.window_handoff_text(w, CONVERSATION, "web")
+        self.assertNotIn(str(self.root), text)
+
+    def test_a_growing_file_replaces_its_window_instead_of_adding_one(self):
+        first = self.window()
+        with self.paths[R3].open("a") as stream:
+            stream.write(json.dumps(row("user", "A sixth question", 40, R3, "u-q6", "u-a5")) + "\n")
+        second = self.window()
+        self.assertIsNot(first, second)
+        self.assertEqual(second.user_turns, [2, 2, 2])
+        self.assertEqual(len(claude_window._CACHE), 1)
+        self.assertIs(self.window(), second)
+
+
 class RenderingTests(WindowFixture):
     def test_the_anchored_body_names_a_file_for_every_anchor(self):
         body = self.window().render_anchored()
@@ -347,6 +389,45 @@ class CliTests(ApiFixture):
         hits = {h["id"]: h for h in cli.search_sessions("question", source="claude")}
         self.assertEqual(hits[R1]["conversation_parts"], 3)
         self.assertEqual(cli.status_for(cli.resolve_target(R1))["conversation_parts"], 3)
+
+
+class SharedIdTests(ApiFixture):
+    """A conversation linked by compaction alone takes its first record's id as its id.
+
+    That id keeps naming the record: reading or exporting it gives that file, and the whole
+    window is one explicit step away.
+    """
+
+    def setUp(self):
+        super().setUp()
+        records = [{"id": R1, "relation": None, "is_current": False},
+                   {"id": R2, "relation": "compaction-continuation", "is_current": False},
+                   {"id": R3, "relation": "compaction-continuation", "is_current": True}]
+        facts = {"conversation_id": R1, "conversation_current_id": R3, "conversation_records": records}
+        views = ({R1: dict(facts), R2: dict(facts), R3: dict(facts),
+                  LONE: {"conversation_id": LONE, "conversation_current_id": LONE,
+                         "conversation_records": [{"id": LONE, "relation": None, "is_current": True}]}},
+                 {R1: R3})
+        patch = mock.patch.object(server, "_conversation_views", return_value=views)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def test_the_shared_id_reads_its_record_and_the_window_on_request(self):
+        args = cli.parse_args(["context", R1])
+        self.assertFalse(cli.wants_whole_window(args, R1))
+        self.assertTrue(cli.wants_whole_window(cli.parse_args(["context", R1, "--whole-conversation"]), R1))
+        self.assertTrue(cli.wants_whole_window(cli.parse_args(["context", R2, "--whole-conversation"]), R2))
+        window, _, index = server.conversation_window(R1)
+        self.assertEqual((len(window.parts), index), (3, 0))
+
+    def test_the_hint_names_a_command_that_reads_the_whole_window(self):
+        rendered = cli.render_context(cli.resolve_target(R2), target=R2)
+        self.assertIn(f"read the whole conversation with: context {R2} --whole-conversation", rendered)
+
+    def test_exports_keep_the_record_unless_the_window_is_asked_for(self):
+        self.assertEqual(server.export_window(R1, {}), (None, None))
+        window, conversation_id = server.export_window(R1, {"scope": ["window"]})
+        self.assertEqual((len(window.parts), conversation_id), (3, R1))
 
 
 if __name__ == "__main__":
