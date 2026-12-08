@@ -129,6 +129,16 @@ class HumanTurnRuleTests(unittest.TestCase):
         self.assertEqual(summary['first'], '')
         self.assertFalse(summary['latest_verified'])
 
+    def test_branch_message_link_survives_append_and_rejects_rewritten_turn(self):
+        turns = [{'type': 'user', 'text': 'Start'}, {'type': 'assistant', 'text': 'Reply'},
+                 {'type': 'user', 'text': 'Follow up'}, {'type': 'user', 'branch_user_notice': True}]
+        anchor = server.branch_summary({'id': 'sample', 'turns': turns})['latest_anchor']
+        turns.append({'type': 'user', 'text': 'One more thing'})
+        self.assertEqual(server._resolve_message_anchor(turns, anchor), 1)
+        turns[2]['text'] = 'Edited'
+        self.assertIsNone(server._resolve_message_anchor(turns, anchor))
+        self.assertIsNone(server._resolve_message_anchor(turns, 'invalid'))
+
     def kinds(self, path):
         return [t['type'] for t in self.turns(path)]
 

@@ -274,6 +274,11 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
       if (id === 'origin') throw Error();
       return {latest:'Current record'};
     });
+    const root = {item:{id:'new', conversation_records:[{id:'previous'}, {id:'new'}]}};
+    await loadBranchPreview(root, async id => id === 'new' ? {latest:''}
+      : {latest:'Verified message', latest_anchor:'saved-target'});
+    assert.equal(root.latestTarget.record,'previous');
+    assert.equal(root.latestTarget.message,'saved-target');
     assert.equal(partial.originFailed,true); assert.equal(partial.latest,'Current record');
   })()`);
   vm.runInContext(section('function renderCard(', 'function renderMsg('), context);
