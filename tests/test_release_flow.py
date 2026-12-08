@@ -217,6 +217,23 @@ class ReleaseFlowTests(unittest.TestCase):
             rf.main(["--repo", str(self.clone), "deploy"])
         self.assertEqual(len(rf.list_deployed(self.clone)), 1)
 
+    def test_deploy_runs_the_restart_command_with_stdin_closed(self):
+        self.commit("f1", "feature one")
+        self.push_staging()
+        restart = ["sh", "-c", "true"]
+        self._config(restart, self._serve())
+        real_run = subprocess.run
+        seen = []
+
+        def spy(args, *a, **kw):
+            if args == restart:
+                seen.append(kw.get("stdin"))
+            return real_run(args, *a, **kw)
+
+        with mock.patch.object(rf.subprocess, "run", side_effect=spy), redirect_stdout(io.StringIO()):
+            self.assertEqual(rf.main(["--repo", str(self.clone), "deploy"]), 0)
+        self.assertEqual(seen, [subprocess.DEVNULL])
+
     def test_deploy_refuses_when_service_stays_down(self):
         self.commit("f1", "feature one")
         self.push_staging()

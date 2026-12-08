@@ -293,7 +293,9 @@ def cmd_deploy(args: argparse.Namespace) -> int:
     print(f"release-flow: checkout is at {STAGING} {short(head)}")
 
     print(f"release-flow: restarting service: {' '.join(cfg['restart'])}")
-    r = subprocess.run(cfg["restart"], capture_output=True, text=True)
+    # stdin is closed on purpose: a restart helper that reads stdin (Hammerspoon's `hs` does)
+    # would otherwise wait on the caller's terminal or pipe and hang the deploy.
+    r = subprocess.run(cfg["restart"], capture_output=True, text=True, stdin=subprocess.DEVNULL)
     if r.returncode != 0:
         raise SystemExit(f"release-flow: restart command failed ({r.returncode}): {r.stderr.strip() or r.stdout.strip()}")
     timeout_s = cfg["health_timeout_s"]
