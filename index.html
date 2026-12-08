@@ -2788,6 +2788,40 @@ function convNavUsers(body) {
   return [...body.querySelectorAll('.conv-user')].filter(el => !el.closest('.conv-aside'));
 }
 
+// Where the `index`-th user turn of a window file (the server's count) is drawn: among the
+// file's drawn user turns ('part'), in the tail it did not carry on ('tail'), or not here at all
+// because the file that holds it is on screen above ('hidden'). Null outside a window.
+function windowUserSlot(data, index) {
+  if (!data?.window || data.window.parts < 2 || data.include_rewound) return null;
+  if (!Number.isInteger(index) || index < 0) return {where: 'missing'};
+  const k = data.window.part - 1;
+  const from = data.window.part === data.window.parts ? Math.min(_convWin?.from ?? k, k) : k;
+  let seen = -1, part = -1, tail = -1;
+  for (const t of data.turns) {
+    if (t.type !== 'user') continue;
+    seen++;
+    const hidden = t.window_role === 'inherited' && Number.isInteger(t.window_origin)
+      && t.window_origin - 1 >= from && t.window_origin - 1 < k;
+    if (t.window_role === 'not_carried') tail++;
+    else if (!hidden) part++;
+    if (seen === index) {
+      return hidden ? {where: 'hidden'} : t.window_role === 'not_carried' ? {where: 'tail', n: tail} : {where: 'part', n: part};
+    }
+  }
+  return {where: 'missing'};
+}
+
+function windowUserElement(data, slot) {
+  const part = $conv.querySelector(`#conv-part-${data.window.part}`);
+  if (slot.where === 'part') return part?.querySelectorAll('.conv-user')[slot.n] || null;
+  if (slot.where === 'tail') {
+    // An earlier file opened on its own keeps its tail in the fold right after it.
+    const tail = part?.nextElementSibling;
+    return tail?.querySelectorAll('.conv-user')[slot.n] || null;
+  }
+  return null;
+}
+
 // Consecutive tool turns share one group; everything else renders as its own turn.
 function convTurnsHtml(turns) {
   const grouped = [];
@@ -4782,20 +4816,25 @@ function openConversation(sessionId, opts = {}) {
     .then(data => {
       if (generation !== _convLiveGeneration) return;
       renderConv(data, meta);
-      if (opts.forkStart) jumpToFork(data);
-      else if (opts.message) jumpToUserMessage(data.requested_user_index, 'The previewed message is no longer available');
-      else if (data.window && data.window.part === data.window.parts && !data.include_rewound) {
+      // In a window the file list arrives a moment later and redraws the reader once, so a jump
+      // made before it would be undone: jumps wait for it (or for it to fail).
+      const inWindow = !!(data.window && data.window.parts > 1 && !data.include_rewound);
+      const afterFileList = fn => {
+        const wait = () => {
+          if (generation !== _convLiveGeneration) return;
+          if (!inWindow || !_convWin || _convWin.manifest || _convWin.failed) fn();
+          else setTimeout(wait, 150);
+        };
+        wait();
+      };
+      if (opts.forkStart) afterFileList(() => jumpToFork(data));
+      else if (opts.message) afterFileList(() => jumpToUserMessage(data.requested_user_index, 'The previewed message is no longer available', data));
+      else if (inWindow && data.window.part === data.window.parts) {
         // A conversation saved as several files opens where it stands now, at its latest
         // message; scrolling up reads back through the earlier files.
         const body = $conv.querySelector('.conv-body');
-        if (Number.isInteger(opts.windowPart)) {
-          const waitForList = () => {
-            if (generation !== _convLiveGeneration) return;
-            if (_convWin?.manifest) windowJump(opts.windowPart);
-            else if (_convWin && !_convWin.failed) setTimeout(waitForList, 150);
-          };
-          waitForList();
-        } else if (body) body.scrollTop = body.scrollHeight;
+        if (Number.isInteger(opts.windowPart)) afterFileList(() => windowJump(opts.windowPart));
+        else if (body) body.scrollTop = body.scrollHeight;
       }
       // Both the overlay and standalone reader follow the open session.
       startConvLive(sessionId, data.fingerprint, data);
@@ -4816,10 +4855,25 @@ function jumpToFork(data) {
     else openConversation(record, {forkStart:true});
     return;
   }
-  jumpToUserMessage(data.fork_user_index, 'First post-fork user message could not be verified');
+  jumpToUserMessage(data.fork_user_index, 'First post-fork user message could not be verified', data);
 }
 
-function jumpToUserMessage(i, missing) {
+function jumpToUserMessage(i, missing, data) {
+  // In a window the server counts every user turn of the file, repeated and not-carried ones
+  // too, while navigation skips the folded ones: find the turn the index names in its file.
+  const slot = windowUserSlot(data, i);
+  if (slot) {
+    const target = windowUserElement(data, slot);
+    if (!target) { toast(missing); return; }
+    const scope = $conv.querySelector('#conv-find-scope-user');
+    if (scope && !scope.checked) { scope.checked = true; scope.dispatchEvent(new Event('change')); }
+    const fold = target.closest('details');
+    if (fold) fold.open = true;
+    const nav = convNavUsers($conv.querySelector('.conv-body')).indexOf(target);
+    if (nav >= 0 && $convNav) $convNav.goto(nav);
+    else target.scrollIntoView({behavior: 'smooth', block: 'start'});
+    return;
+  }
   if (!Number.isInteger(i) || i < 0 || !$convNav || i >= $convNav.total) {
     $conv.querySelector('.conv-user.active')?.classList.remove('active');
     toast(missing);
@@ -5751,7 +5805,7 @@ function renderConv(data, meta) {
       navigator.clipboard.writeText(windowFileListText(win.manifest))
         .then(() => toast(`Copied the list of all ${win.manifest.parts.length} files`), () => toast('Copy failed'));
     });
-    body.querySelector('#conv-load-earlier')?.addEventListener('click', () => windowLoadEarlier(win.from - 1));
+    if (bindRoot === body) body.querySelector('#conv-load-earlier')?.addEventListener('click', () => windowLoadEarlier(win.from - 1));
     head.querySelector('#conv-find-load-all')?.addEventListener('click', () => windowLoadEarlier(0));
     if (winStream && !body._windowWheelBound) {
       // Scrolling up past the top of the stream loads the file before it.

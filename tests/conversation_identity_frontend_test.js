@@ -321,6 +321,8 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
     let jumped = [], warnings = 0;
     const $convNav = {total:3, goto:i=>jumped.push(i)};
     const $conv = {querySelector:()=>null}, toast = ()=>warnings++;
+    // Outside a conversation window the jump is unchanged; the window mapping has its own tests.
+    const windowUserSlot = () => null;
     jumpToFork({id:'child',fork_user_index:1});
     jumpToFork({id:'unknown',fork_user_index:null});
     assert.deepEqual(jumped,[1]); assert.equal(warnings,1);

@@ -261,6 +261,37 @@ for (const standalone of [false,true]) {
   for (const text of ['OLD-OWN-QUESTION','Not carried into the next file','OLD-DROPPED'])
     assert.ok(body.innerHTML.includes(text),mode+' body missing '+text);
 }
+// A live update of the stream redraws only the current file; the earlier files on screen,
+// and whatever the reader opened in them, stay as they are.
+_convStandalone=false; _convWin=null;
+renderConv(curData,null);
+_convWin.manifest=manifest; _convWin.files.set('old',oldData); _convWin.from=0;
+body.dataset={};
+renderConv(curData,null);
+assert.ok(body.dataset.windowKey,'a full draw records what it drew');
+const drawn=body.innerHTML;
+let replaced=null;
+const partStub={replaceWith(el){replaced=el;}};
+const realQuery=body.querySelector;
+body.querySelector=sel=>sel==='#conv-part-2'?partStub:realQuery.call(body,sel);
+document.createElement=()=>({innerHTML:'',get firstElementChild(){return {html:this.innerHTML,querySelectorAll(){return [];}};}});
+renderConv({...curData,turns:[...curData.turns,{type:'user',text:'LIVE-ADDED'}]},null);
+assert.equal(body.innerHTML,drawn,'the earlier files are not drawn again');
+assert.ok(replaced && replaced.html.includes('LIVE-ADDED') && !replaced.html.includes('Start of the conversation'),
+  'only the current file is');
+body.querySelector=realQuery; delete body.dataset; delete document.createElement;
+// A message link names the n-th user turn of its file as the server counts them; the page
+// finds where that turn is drawn. Copies whose file is on screen are not drawn here at all.
+_convWin={from:0};
+assert.deepEqual(windowUserSlot(curData,0),{where:'hidden'});
+assert.deepEqual(windowUserSlot(curData,1),{where:'part',n:0});
+_convWin={from:1};
+assert.deepEqual(windowUserSlot(curData,0),{where:'part',n:0},'a copy whose file is not on screen is drawn, folded');
+assert.deepEqual(windowUserSlot(curData,1),{where:'part',n:1});
+assert.deepEqual(windowUserSlot(oldData,1),{where:'tail',n:0},'an earlier file keeps its tail apart');
+assert.deepEqual(windowUserSlot(curData,9),{where:'missing'});
+assert.equal(windowUserSlot({...curData,window:null},0),null,'outside a window nothing changes');
+_convWin=null;
 // A new file starts while the stream is open: the old file list no longer describes the
 // conversation, so the reader starts again from the new end instead of hiding the copy of a
 // file it no longer has on screen.

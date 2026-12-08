@@ -108,12 +108,16 @@ identifiers stay in the maintainer's `_private/`.
   duplicates within that file, which the existing reader already shows once, so none reaches
   the window (0 late repeats).
 * The 8-file window: 287 MB of raw files; 963 user turns once copies and not-carried rows are
-  excluded. Tagging takes 0.25 s from the warm history index and keeps only per-row roles and
-  a few rows per file; the cache holds one window per conversation, replaced when a file grows.
-  Markdown for people is 5.8 M characters (1.9 s), the anchored body 5.1 M. The web handoff
-  (budget 100,000, no local paths) keeps U1, compacts U850-U953, keeps U954-U963 verbatim and
-  names U2-U849 as left out. Over HTTP the whole-window exports take 3.5-9.3 s.
+  excluded. Tagging takes 0.8 s the first time (loading the files' rows from the history
+  index) and 0.11 s to rebuild after the live file grows; it keeps only per-row roles and a few
+  rows per file, and the cache holds one window per conversation. Markdown for people is 5.8 M
+  characters (1.9 s), the anchored body 5.1 M. The web handoff (budget 100,000, no local paths)
+  keeps U1, compacts U850-U953, keeps U954-U963 verbatim and names U2-U849 as left out. Over
+  HTTP the whole-window exports take about 3.5-8.5 s, and the reader says it is preparing.
   Whole-window CLI `context` answers in about 11 s, most of it loading the scan cache.
+* The reader with six of the eight files loaded: a live update of the current file redraws in
+  about 40 ms (redrawing everything took about 1.1 s), keeping what the reader opened and where
+  it was.
 
 ## Alternatives and why rejected
 

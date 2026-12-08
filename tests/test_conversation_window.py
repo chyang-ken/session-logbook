@@ -371,6 +371,25 @@ class CliTests(ApiFixture):
         tail = cli.render_window_context(CONVERSATION, last_turns=1)
         self.assertIn("# TURN_SLICE: U5-U5", tail)
 
+    def test_a_whole_conversation_handoff_keeps_the_file_list_and_the_cursor(self):
+        import contextlib
+        import io
+        # Grow the current file until the window no longer fits the budget.
+        with self.paths[R3].open("a") as stream:
+            for i in range(80):
+                stream.write(json.dumps(row("user", f"Plum question {i} " + "detail " * 70,
+                                            100 + i, R3, f"u-x{i}")) + "\n")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = cli.main(["context", CONVERSATION, "--handoff", "--budget", "30000"])
+        text = out.getvalue()
+        self.assertEqual(code, 0)
+        self.assertLessEqual(len(text), 30_001)
+        for expected in ("# FILE F1:", "# FILE F3 (current):", "# SEAM: F2 starts a new file",
+                         "# READ_SCOPE: whole conversation", "# HANDOFF: compacted",
+                         "# NEXT_CURSOR: L", "# CURSOR_SOURCE_PATH:"):
+            self.assertIn(expected, text)
+
     def test_a_cursor_a_record_id_or_the_opt_out_reads_one_file(self):
         self.assertFalse(cli.wants_whole_window(self.args("context", R3), R3))
         self.assertFalse(cli.wants_whole_window(self.args("context", CONVERSATION, "--current-record"), CONVERSATION))
