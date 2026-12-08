@@ -1383,6 +1383,24 @@ def _branch_preview(turn, length):
     return "".join(pieces).strip()[:length]
 
 
+def _message_anchor(index, turn):
+    # Pin the displayed turn even if more messages arrive or the record is rewritten.
+    content = json.dumps([turn.get('ts'), turn.get('text')], ensure_ascii=True)
+    digest = hashlib.sha256(content.encode('ascii')).hexdigest()[:24]
+    return f"{index}-{digest}"
+
+
+def _resolve_message_anchor(turns, anchor):
+    match = re.fullmatch(r"([0-9]{1,9})-[0-9a-f]{24}", anchor)
+    if match:
+        index = int(match[1])
+        users = (turn for turn in turns if turn['type'] == 'user')
+        for i, turn in enumerate(users):
+            if i == index:
+                return i if _message_anchor(i, turn) == anchor else None
+    return None
+
+
 def branch_summary(conv):
     users = [t for t in conv['turns'] if t['type'] == 'user']
     index = conv.get('fork_user_index')
@@ -1391,9 +1409,12 @@ def branch_summary(conv):
     # current tail can include work that happened long after the fork.
     shared = next((users[i] for i in range(index - 1, -1, -1)
                    if not users[i].get('branch_user_notice')), {}) if first else {}
-    last = next((t for t in reversed(users) if not t.get('branch_user_notice')), {})
+    last_index = next((i for i in range(len(users) - 1, -1, -1)
+                       if not users[i].get('branch_user_notice')), None)
+    last = users[last_index] if last_index is not None else {}
     latest = _branch_preview(last, 500)
     return {'id': conv['id'], 'latest': latest,
+            'latest_anchor': _message_anchor(last_index, last) if latest else None,
             'latest_verified': last.get('branch_user_verified', True) and bool(latest or not last),
             'first': _branch_preview(first, 180), 'shared': _branch_preview(shared, 180)}
 
@@ -4202,6 +4223,8 @@ class Handler(BaseHTTPRequestHandler):
                         if len(_BRANCH_SUMMARIES) > 256:
                             _BRANCH_SUMMARIES.popitem(last=False)
                     return self._send_json(200, summary)
+                if qs.get('message'):
+                    conv['requested_user_index'] = _resolve_message_anchor(conv['turns'], qs['message'][0])
                 return self._send_json(200, conv)
             except Exception as e:
                 return self._send_json(500, {"error": str(e)})
