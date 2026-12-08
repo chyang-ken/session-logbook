@@ -4108,6 +4108,9 @@ async function loadBranchPreview(row, summary) {
     for (const record of members.reverse()) {
       const evidence = await summary(record);
       row.latest = evidence.latest;
+      if (row.latest && evidence.latest_anchor) {
+        row.latestTarget = {record, message: evidence.latest_anchor};
+      }
       row.latestUnverified = evidence.latest_verified === false;
       if (row.latest || row.latestUnverified) break;
     }
@@ -4297,11 +4300,14 @@ async function openBranchTree(id) {
     }
     return group;
   }
-  function openSelected(row, atFork) {
-    const record = atFork ? row.item.branch_record_id || row.item.id : row.item.id;
+  function openSelected(record, options = {}) {
     panel.close();
-    if (_convStandalone) location.assign('/?session=' + encodeURIComponent(record) + (atFork ? '&fork=1' : ''));
-    else openConversation(record, {forkStart:atFork});
+    if (_convStandalone) {
+      const query = new URLSearchParams({session:record});
+      if (options.forkStart) query.set('fork', '1');
+      if (options.message) query.set('message', options.message);
+      location.assign('/?' + query);
+    } else openConversation(record, options);
   }
   function draw() {
     const focusedKey = document.activeElement?.dataset.branchKey;
@@ -4323,9 +4329,20 @@ async function openBranchTree(id) {
       }
       if (row.item.branch_parent_id) message('First user message after the fork',row.first,'First post-fork message unverified.',row.originFailed);
       message('Latest user message',row.latest,row.latestUnverified ? 'Latest user message unverified.' : 'No recorded user message.',row.latestFailed);
-      const open = button('branch-open', row.first ? 'Open at branch start' : 'Open conversation', () => openSelected(row, !!row.first));
-      open.dataset.action = 'open';
-      detail.append(open);
+      if (row.latestTarget) {
+        const latest = button(row.first ? 'branch-link' : 'branch-open', 'Go to latest user message',
+          () => openSelected(row.latestTarget.record, {message:row.latestTarget.message}));
+        latest.dataset.action = 'latest';
+        detail.lastElementChild.append(latest);
+      }
+      if (row.first || !row.latestTarget) {
+        const open = button('branch-open', row.first ? 'Open at branch start' : 'Open conversation',
+          () => row.first ? openSelected(row.item.branch_record_id || row.item.id, {forkStart:true})
+                          : openSelected(row.item.id));
+        open.disabled = !row.done;
+        open.dataset.action = 'open';
+        detail.append(open);
+      }
     }
     if (mode === 'tree') {
       const path = button('branch-link','View this branch path', () => { choose(selected,'path',true); canvas.scrollTop = 0; });
@@ -4398,12 +4415,16 @@ function openConversation(sessionId, opts = {}) {
   $conv.querySelector('#conv-close').addEventListener('click', closeConversation);
   $convNav = null;
 
-  fetch(`/api/sessions/${encodeURIComponent(sessionId)}/conversation${_convIncludeRewound ? '?include_rewound=1' : ''}`)
+  const query = new URLSearchParams();
+  if (_convIncludeRewound) query.set('include_rewound', '1');
+  if (opts.message) query.set('message', opts.message);
+  fetch(`/api/sessions/${encodeURIComponent(sessionId)}/conversation${query.toString() ? '?' + query : ''}`)
     .then(r => { if (!r.ok) throw new Error('HTTP ' + r.status); return r.json(); })
     .then(data => {
       if (generation !== _convLiveGeneration) return;
       renderConv(data, meta);
       if (opts.forkStart) jumpToFork(data);
+      else if (opts.message) jumpToUserMessage(data.requested_user_index, 'The previewed message is no longer available');
       // Both the overlay and standalone reader follow the open session.
       startConvLive(sessionId, data.fingerprint, data);
     })
@@ -4423,10 +4444,13 @@ function jumpToFork(data) {
     else openConversation(record, {forkStart:true});
     return;
   }
-  const i = data.fork_user_index;
+  jumpToUserMessage(data.fork_user_index, 'First post-fork user message could not be verified');
+}
+
+function jumpToUserMessage(i, missing) {
   if (!Number.isInteger(i) || i < 0 || !$convNav || i >= $convNav.total) {
     $conv.querySelector('.conv-user.active')?.classList.remove('active');
-    toast('First post-fork user message could not be verified');
+    toast(missing);
     return;
   }
   const scope = $conv.querySelector('#conv-find-scope-user');
@@ -6489,10 +6513,11 @@ document.addEventListener('visibilitychange', () => {
 // Initial load — detect ?session=<id> to enter standalone mode (browse a single session in its own tab)
 applyColLeftPct();
 {
-  const sid = new URLSearchParams(location.search).get('session');
+  const query = new URLSearchParams(location.search);
+  const sid = query.get('session');
   if (sid) {
     document.body.classList.add('standalone');
-    openConversation(sid, {standalone: true, forkStart: new URLSearchParams(location.search).get('fork') === '1', includeRewound: new URLSearchParams(location.search).get('include_rewound') === '1'});  // starts the single-session live loop once loaded
+    openConversation(sid, {standalone: true, forkStart: query.get('fork') === '1', message: query.get('message'), includeRewound: query.get('include_rewound') === '1'});  // starts the single-session live loop once loaded
   } else {
     if (state.q) startSearch(state.q);
     else load();
