@@ -290,4 +290,7 @@ assert.ok(!output.includes('<img'));
 assert.ok(output.includes('&lt;img'));
 assert.ok(output.includes('&lt;parent&gt;'));
 assert.ok(output.includes('&lt;receipt&gt;'));
+// Escaped text is also placed inside quoted attributes, so quotes must not survive.
+assert.equal(escapeHtml('x" onmouseover="alert(1)'), 'x&quot; onmouseover=&quot;alert(1)');
+assert.equal(escapeHtml("it\\'s"), 'it&#39;s');
 `, toolContext);
