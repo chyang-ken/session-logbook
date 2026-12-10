@@ -17,7 +17,9 @@
    (navigation, find, "latest", the source toggle, a live redraw that holds the reading
    position) re-applies its position for a few frames, because a block's real height is known
    only once it is drawn; a position is held by the block at the top of the viewport, not by a
-   pixel offset.
+   pixel offset. Before landing anywhere (a jump, "latest", a restored position) the previews
+   around the target are filled first and the filler continues from there, so blocks drawn at
+   the landing place do not change height after the position has settled.
 3. **A live update of a single-file conversation redraws only from the first block that
    changed** (`patchConvTurns`); every element above it, with its fold and tool state and its
    drawn height, is kept. A change anywhere earlier (a rewind) redraws from there; a body that
@@ -50,8 +52,10 @@ full texts), and 1.2 s laying out the page. A live update of that Session redrew
   with the first element kept.
 - Find on the 1,200-turn Session gave identical counts on the old and new build for five
   queries (5 to 82,741 matches, the same number of folds opened).
-- Navigation to message 1,000, the "latest" button and the source toggle held their position
-  exactly (0 px drift after the settling fix; 923 px before it).
+- Navigation to message 1,000 (also right after opening, with 1,321 previews still pending),
+  the "latest" button and the source toggle held their position exactly (0 px drift after the
+  settling fix; 923 px before it), in the overlay and on the full page. Fold opening, find and
+  a multi-file window were checked in the overlay too.
 - Opening the 1,200-turn Session: full page 3.3 s -> 1.0 s, overlay 3.2 s -> 1.1 s (median of 4);
   other Sessions unchanged.
 - `tests/long_conversation_test.js`: four deliberate breaks (raw-HTML detection, the kept

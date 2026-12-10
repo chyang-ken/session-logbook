@@ -69,7 +69,15 @@ def _load(path):
         with closing(sqlite3.connect(str(cache), timeout=1)) as connection, connection:
             connection.execute('CREATE TABLE IF NOT EXISTS claude_sources (path TEXT PRIMARY KEY, value TEXT)')
             found = connection.execute('SELECT value FROM claude_sources WHERE path=?', (str(path),)).fetchone()
-            return json.loads(found[0]) if found else None
+        if not found:
+            return None
+        value = json.loads(found[0])
+        # When it was written, by whichever process: the write throttle below holds across the
+        # dashboard and every Agent CLI call. The stamp is not part of the summary itself.
+        saved_at = value.pop('_saved_at', None)
+        if isinstance(saved_at, (int, float)):
+            _LAST_SAVED[str(path)] = max(saved_at, _LAST_SAVED.get(str(path), saved_at))
+        return value
     except (OSError, sqlite3.Error, ValueError):
         return None
 
@@ -83,7 +91,7 @@ def _save(path, value):
         with closing(sqlite3.connect(str(cache), timeout=1)) as connection, connection:
             connection.execute('CREATE TABLE IF NOT EXISTS claude_sources (path TEXT PRIMARY KEY, value TEXT)')
             connection.execute('INSERT OR REPLACE INTO claude_sources VALUES (?, ?)',
-                               (str(path), json.dumps(value)))
+                               (str(path), json.dumps(dict(value, _saved_at=time.time()))))
     except (OSError, sqlite3.Error):
         pass  # Source reads work even when the optional cache is unavailable.
 
@@ -94,16 +102,17 @@ def _save(path, value):
 # value is therefore written at most once per SAVE_INTERVAL per transcript. Nothing is lost by
 # waiting: the value in memory stays current for this process, and a reader that finds an older
 # saved value (another process, or after a restart) extends it from the saved end, verified by
-# the prefix digest, as it always has.
+# the prefix digest, as it always has. The time of the last write is stored with the value, so
+# the limit also holds across processes: every Agent CLI call is a new one.
 SAVE_INTERVAL = 60.0
 SAVE_ALWAYS_ROWS = 2000
-_LAST_SAVED = {}  # str(path) -> monotonic time of the last write
+_LAST_SAVED = {}  # str(path) -> wall-clock time of the last write seen by this process
 save_stats = {'written': 0, 'deferred': 0}
 
 
 def _save_soon(path, value):
     key = str(path)
-    now = time.monotonic()
+    now = time.time()
     last = _LAST_SAVED.get(key)
     if (last is not None and len(value['rows']) > SAVE_ALWAYS_ROWS
             and now - last < SAVE_INTERVAL):

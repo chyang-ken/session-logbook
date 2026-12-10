@@ -385,6 +385,21 @@ class DescribeMemoTests(unittest.TestCase):
             claude_history.summary(self.selected)
             self.assertEqual(claude_history._load(self.selected.resolve())["total_lines"], 4)
 
+    def test_the_write_limit_holds_for_a_new_process(self):
+        """Every Agent CLI call is a new process; it must not rewrite a value written just now."""
+        with mock.patch.object(claude_history, "SAVE_ALWAYS_ROWS", 1), \
+                mock.patch.dict(claude_history._LAST_SAVED, {}, clear=True):
+            claude_history.summary(self.selected)
+            saved = claude_history._load(self.selected.resolve())
+            self.assertNotIn("_saved_at", saved)
+            for _ in range(2):  # two more "processes", each starting from the saved value
+                claude_history._MEMORY.clear()
+                claude_history._LAST_SAVED.clear()
+                self.write(R1, [self.row(R1, "u%d" % (3 + _), "u2")], mode="a")
+                claude_history.summary(self.selected)
+            self.assertEqual(claude_history._load(self.selected.resolve())["total_lines"],
+                             saved["total_lines"])
+
     def test_a_small_index_value_is_always_written(self):
         with mock.patch.dict(claude_history._LAST_SAVED, {}, clear=True):
             claude_history.summary(self.selected)

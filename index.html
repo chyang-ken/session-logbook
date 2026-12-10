@@ -2950,7 +2950,21 @@ function revealConvBlock(el, block = 'start') {
     el.scrollIntoView({behavior: 'smooth', block});
     return;
   }
+  prepareConvLanding(body, el);
   settleConvScroll(body, () => el.scrollIntoView({behavior: 'auto', block}));
+}
+
+// Before landing somewhere in a .conv-long body, fill the previews around the target, so the
+// blocks drawn there do not change height after the position has settled, and let the filler
+// continue from there.
+function prepareConvLanding(body, el) {
+  let top = el;
+  while (top && top.parentElement !== body) top = top.parentElement;
+  if (!top || !body.querySelector('.fold-summary[data-fold-summary]')) return;
+  const children = body.children;
+  const at = Array.prototype.indexOf.call(children, top);
+  for (let i = Math.max(0, at - 60); i < Math.min(children.length, at + 60); i++) fillFoldSummaries(children[i]);
+  requestAnimationFrame(() => scheduleFoldSummaries(body));
 }
 
 // The first block at the top of the viewport and how far it sits from the top: a position that
@@ -2971,6 +2985,7 @@ function restoreConvScroll(body, anchor, scrollTop) {
   if (!anchor || !body.classList?.contains('conv-long')) { body.scrollTop = scrollTop; return; }
   const el = body.children[Math.min(anchor.index, body.children.length - 1)];
   if (!el) { body.scrollTop = scrollTop; return; }
+  prepareConvLanding(body, el);
   settleConvScroll(body, () => {
     body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top - anchor.offset;
   });
@@ -5976,21 +5991,24 @@ function renderConv(data, meta) {
     // that changed (patchConvTurns); anything else is drawn whole.
     const long = !win && (data.turns?.length || 0) >= CONV_LONG_TURNS;
     _deferFoldSummaries = long;
-    const patched = win ? null : patchConvTurns(body, data);
-    if (patched) {
-      const added = [...patched.children];
-      body.append(...added);
-      bindRoot = {querySelectorAll: sel => added.flatMap(el =>
-        [...(el.matches(sel) ? [el] : []), ...el.querySelectorAll(sel)])};
-    } else {
-      const blocks = win ? null : convTurnBlocks(data.turns);
-      body.innerHTML = (win ? windowBodyHtml(win, data, winStream) : blocks.map(block => block.html).join(''))
-        || '<div class="empty">— no conversation content —</div>';
-      if (body.dataset) body.dataset.windowKey = windowKey;
-      body._convTurns = win ? null : {id: data.id, raw: _convRaw, includeRewound: !!data.include_rewound,
-                                      turns: data.turns, blocks};
+    try {
+      const patched = win ? null : patchConvTurns(body, data);
+      if (patched) {
+        const added = [...patched.children];
+        body.append(...added);
+        bindRoot = {querySelectorAll: sel => added.flatMap(el =>
+          [...(el.matches(sel) ? [el] : []), ...el.querySelectorAll(sel)])};
+      } else {
+        const blocks = win ? null : convTurnBlocks(data.turns);
+        body.innerHTML = (win ? windowBodyHtml(win, data, winStream) : blocks.map(block => block.html).join(''))
+          || '<div class="empty">— no conversation content —</div>';
+        if (body.dataset) body.dataset.windowKey = windowKey;
+        body._convTurns = win ? null : {id: data.id, raw: _convRaw, includeRewound: !!data.include_rewound,
+                                        turns: data.turns, blocks};
+      }
+    } finally {
+      _deferFoldSummaries = false;
     }
-    _deferFoldSummaries = false;
     // A very long conversation lets the browser skip laying out blocks that are off screen.
     body.classList?.toggle('conv-long', long);
     if (long) scheduleFoldSummaries(body);
@@ -6101,8 +6119,10 @@ function bindConvNav(body, head) {
   function scrollToLatest() {
     if (total > 0) setActive(total - 1);
     mode = 'programmatic';
-    if (body.classList.contains('conv-long')) settleConvScroll(body, () => { body.scrollTop = body.scrollHeight; });
-    else body.scrollTo({top: body.scrollHeight, behavior: 'smooth'});
+    if (body.classList.contains('conv-long')) {
+      if (body.lastElementChild) prepareConvLanding(body, body.lastElementChild);
+      settleConvScroll(body, () => { body.scrollTop = body.scrollHeight; });
+    } else body.scrollTo({top: body.scrollHeight, behavior: 'smooth'});
   }
 
   $latest.addEventListener('click', scrollToLatest);
@@ -7227,7 +7247,10 @@ function restoreConvUiState(body, snap) {
   reopen('.conv-tool', snap.openTools);
   reopen('.conv-foldable', snap.openFolds);
   // Reading the tail → keep following it; otherwise hold the exact position
-  if (snap.nearBottom && body.classList?.contains('conv-long')) settleConvScroll(body, () => { body.scrollTop = body.scrollHeight; });
+  if (snap.nearBottom && body.classList?.contains('conv-long')) {
+    if (body.lastElementChild) prepareConvLanding(body, body.lastElementChild);
+    settleConvScroll(body, () => { body.scrollTop = body.scrollHeight; });
+  }
   else if (snap.nearBottom) body.scrollTop = body.scrollHeight;
   else restoreConvScroll(body, snap.anchor, snap.scrollTop);
 }
