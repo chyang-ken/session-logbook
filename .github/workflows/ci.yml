@@ -25,8 +25,15 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
 
+      # ripgrep from its release, not the distribution: 24.04 ships 14.1.0, which can miss
+      # matches of the Markdown gap patterns (BurntSushi/ripgrep#2884, fixed in 14.1.1).
       - name: Install optional tools (ripgrep, fd) to exercise full search paths
-        run: sudo apt-get update && sudo apt-get install -y ripgrep fd-find
+        run: |
+          sudo apt-get update && sudo apt-get install -y fd-find
+          curl -sSfLo /tmp/ripgrep.deb https://github.com/BurntSushi/ripgrep/releases/download/14.1.1/ripgrep_14.1.1-1_amd64.deb
+          echo "2f0c732ef166b4f7be7190d4012d60b3f8467bdd6f795c0598817bd2ac1706ae  /tmp/ripgrep.deb" | sha256sum -c -
+          sudo dpkg -i /tmp/ripgrep.deb
+          rg --version
 
       - name: Byte-compile (syntax check)
         run: python -m compileall server.py sources tests

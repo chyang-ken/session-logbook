@@ -1,0 +1,97 @@
+# Search ignores Markdown syntax
+
+Date: 2026-12-10
+
+## Decision
+
+Full-text search compares a term with each message twice: as written, and with its
+Markdown syntax removed (`sources/markdown_plain.py` `plain`). A hit on either counts.
+`plain` removes the characters `* _ ~ ``, the `[` / `![` and `](target)` of links and
+images (keeping their text), and heading, quote and list markers at the start of a line.
+The query is never altered.
+
+Every prefilter searches with a pattern that admits the term with removable syntax
+between its characters (`pattern` for decoded text, `raw_pattern` for raw JSONL lines,
+which also allows each character's JSON and HTML-escaped spellings). The sidecar store is
+unchanged: it holds the text as written, and the pattern finds a Markdown-split term in it.
+
+The Agent CLI tests every line of a candidate file in Python, where a regular expression
+costs several times a substring search. It first asks ripgrep which files hold a term
+split by syntax at all (`split_pattern`: at least one non-empty gap); every other file is
+read with the as-written test, at the old cost.
+
+A snippet is cut from the text as written whenever the term is in it as written, exactly
+as before; only a term Markdown split apart is shown from the text without syntax, where
+it is whole and the dashboard can highlight it.
+
+## Rationale
+
+The maintainer searched for a phrase and missed the session that said it, because the
+assistant had bolded half of it: `...**...**...` in CJK text, which has no spaces, puts the
+markers inside the phrase. The fix had to hold in every path that answers a search: the
+dashboard (sidecar prefilter, raw-file prefilter, ripgrep line streaming, whole-file
+Python fallback), the Codex history, Pi and Devin readers, and the Agent CLI.
+
+**As written OR plain, not plain only.** Agents write links to file paths and pull
+requests constantly, and identifiers carry underscores. Matching only the plain text
+would stop `guide_v2` (a link target), `snake_case` or `**kwargs` from finding what they
+found before. With OR, the new hit set contains the old one by construction.
+
+**A gap pattern, not a second copy of the text.** A prefilter must admit every line a
+matcher can accept. The first plan was to store a stripped copy of each message in the
+sidecars and bump `search_text.FORMAT`, which would have rebuilt all 12,765 sidecars and
+sent every search through the raw files until the rebuild finished. Instead the term
+becomes a regular expression whose characters may be separated by exactly what `plain`
+removes. Because `plain` only deletes, and only pieces that JSON and HTML escaping leave
+untouched, a term in `plain(text)` always matches that expression in the text as written
+and in its raw JSONL line. The module docstring states the argument;
+`tests/test_markdown_plain.py` checks it on generated text in Python `re`, ripgrep's
+default engine and PCRE2. Line-start markers need no gap: a search term has no
+whitespace, so it cannot straddle them.
+
+## Alternatives rejected
+
+- **Strip the query too.** It would make `**` or `_` in a query match text without them
+  and gives no extra recall for real queries; leaving the query alone keeps the rule easy
+  to state.
+- **Stripped copy in the sidecars (FORMAT bump).** Correct, but a full rebuild window and
+  about twice the sidecar size for no gain once the gap pattern measured as fast as the
+  literal search (below).
+- **Show every snippet without syntax.** `plain` is deliberately simple; on code it would
+  show `def f(args, kwargs)` for `def f(*args, **kwargs)`. Existing snippets stay as they
+  were.
+- **A CommonMark parser.** Exact rendering is not needed to decide whether words touch,
+  and a parser would make the prefilter argument much harder to keep sound.
+
+## Evidence
+
+- Ripgrep over the whole raw library (17,793 files, 23.6 GB) and over the sidecar store
+  (12,765 files, 1.5 GB), literal vs gap pattern, `-l`: no measurable difference (raw
+  library runs are I/O bound at 2-9 s either way and vary more between repeats than
+  between the two; sidecar runs 0.20-0.35 s for both).
+- Deliberate breaks: each of eight prefilter or matcher changes reverted to the literal
+  term (sidecar, raw file, PCRE2 line stream, non-PCRE2 line stream, Python line test,
+  matcher, Codex line filter, a gap without links) fails the suite.
+- Dashboard, real library, against `origin/staging`: both builds warm in their own
+  process with copied state, queries interleaved (22 queries, two rounds; the machine's
+  load average was 13-40 throughout). No hit lost on any query; three sessions newly
+  found, each snippet showing the phrase whole; one session gained a second snippet for
+  a phrase it already matched. First page median 3.66 s -> 3.56 s; whole-library search
+  paired ratio median 1.04 (quartiles 0.97-1.20).
+- Agent CLI: the first version ran the gap pattern on every line that lacked the term as
+  written. On 1 GB of real lines that cost 3.3 s -> 11 s for a two-word English query and
+  1 s -> 5 s for two Chinese words, and broad CLI queries took up to 31% longer end to
+  end. Per-term patterns with a character precheck brought the line test to 7 s / 1.2 s;
+  the per-file split check sends almost every file through the as-written test (3.3 s /
+  0.9 s, the old cost). Re-measured end to end, interleaved with `origin/staging`:
+  the four slowest queries took 195 -> 196 s, 266 -> 275 s, 302 -> 242 s and
+  246 -> 254 s, with no hit lost.
+- ripgrep before 14.1.1 can miss lines that a regex with inner literals should match
+  (BurntSushi/ripgrep#2884). CI's distribution ripgrep (14.1.0) missed `b**al` for the
+  split pattern of `bal`. Below 14.1.1, search therefore keeps the literal patterns it
+  used before (`server._rg_gap_ok`), and CI installs 14.1.1 from the ripgrep release.
+- Raw output (real session ids and text) stays in the main checkout's `_private/`.
+
+## Commit
+
+PR #87 (chyang-ken/session-logbook).

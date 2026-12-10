@@ -73,6 +73,9 @@ The nine below were written over two days by parallel branches and are best read
 - [`2026-11-30-handoff-version.md`](2026-11-30-handoff-version.md) — a session handed to a
   reader without the Agent CLI is fitted to that reader's budget without a model (recent turns
   verbatim, earlier turns condensed, every cut named); the export menu is organised by reader.
+- [`2026-12-10-search-ignores-markdown.md`](2026-12-10-search-ignores-markdown.md) — search
+  matches message text as written or without its Markdown syntax; prefilters admit a
+  Markdown-split term through a gap pattern, so the sidecars did not need a rebuild.
 - [`2026-11-29-cli-search-scan-cache-gate.md`](2026-11-29-cli-search-scan-cache-gate.md)
   — the Agent CLI's `search` applies `--project` / `--since` from the dashboard's scan cache before reading;
   a Claude project path is now always the dashboard's, no longer dependent on read order.

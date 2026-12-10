@@ -12,6 +12,11 @@ notice, an unfinished final record) and never less, so using it as a prefilter c
 drop a result. Titles and session ids are not in it; the caller admits those separately,
 exactly as it did with the raw-file prefilter.
 
+The text is stored as written. A matcher also counts a term found once Markdown syntax is
+removed (sources/markdown_plain.py); the prefilter searches a sidecar with
+markdown_plain.pattern, which finds such a term in the text as written, so the stored
+text needs no second, stripped copy.
+
 The file starts with a fixed-width header written in capital letters only. Search terms
 are lowercased, and the body is lowercased, so ripgrep searching without case folding can
 never match the header. The header records the source's inode, size and mtime when the
@@ -21,8 +26,9 @@ appended to; anything else is rebuilt. A source whose sidecar is missing, stale 
 large to refresh within the caller's budget is reported back as unindexed, and the caller
 prefilters it the old way.
 
-**Bump FORMAT whenever a matcher starts matching text it did not before**, so sidecars
-written by an older build are rebuilt instead of trusted.
+**Bump FORMAT whenever a matcher starts reading text a sidecar does not hold** (a new
+field, a new kind of record), so sidecars written by an older build are rebuilt instead
+of trusted. A new way of comparing the same text belongs in the prefilter's pattern.
 """
 import contextlib
 import hashlib
@@ -38,6 +44,7 @@ from sources import antigravity as ag_source
 from sources import claude_events
 from sources import codex as codex_source
 from sources import kimi as kimi_source
+from sources import markdown_plain
 from sources.claude_text import (assistant_search_words, human_turn_words, normalize_record,
                                  project_message_ids, project_wake_words)
 
@@ -327,9 +334,16 @@ def _update(source, kind, sidecar, st, stamp, held, budget):
 
 # ---------- the prefilter ----------
 
-def _rg_files(rg_executable, term, files, chunk_bytes):
-    """Files (as given) whose bytes contain `term` exactly; None when ripgrep fails."""
-    fixed = [rg_executable, "-l", "-F", "-a", "--no-messages", "-e", term, "--"]
+def _rg_files(rg_executable, term, files, chunk_bytes, gaps=True):
+    """Files (as given) holding `term`, as written or split by Markdown syntax.
+
+    A sidecar holds message text as written, so markdown_plain.pattern finds there every
+    message whose text without Markdown syntax holds the term. gaps=False searches for
+    the term as written only (a ripgrep too old for the pattern; see
+    server.RIPGREP_GAP_MIN_VERSION). None when ripgrep fails.
+    """
+    fixed = ([rg_executable, "-l", "-a", "--no-messages", "-e", markdown_plain.pattern(term), "--"]
+             if gaps else [rg_executable, "-l", "-F", "-a", "--no-messages", "-e", term, "--"])
     fixed_bytes = sum(len(os.fsencode(arg)) + 1 for arg in fixed)
     hits, batch, batch_bytes = set(), [], fixed_bytes
     batches = []
@@ -356,7 +370,7 @@ def _rg_files(rg_executable, term, files, chunk_bytes):
     return hits
 
 
-def prefilter(terms, items, store, rg_executable, budget, chunk_bytes):
+def prefilter(terms, items, store, rg_executable, budget, chunk_bytes, gaps=True):
     """Prefilter (source, kind) items through their sidecars.
 
     Return (sources whose sidecar holds every term, unindexed sources), or None when the
@@ -392,7 +406,7 @@ def prefilter(terms, items, store, rg_executable, budget, chunk_bytes):
     for term in terms:
         if not candidate:
             break
-        hits = _rg_files(rg_executable, term, candidate, chunk_bytes)
+        hits = _rg_files(rg_executable, term, candidate, chunk_bytes, gaps)
         if hits is None:
             _fresh.clear()  # a sidecar may have been removed under us; look again next time
             return None

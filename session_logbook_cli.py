@@ -23,7 +23,7 @@ from typing import Iterable, Optional
 import server
 from sources.activity import activity_time
 from sources import anchored_transcript, session_identity, codex_history, claude_history
-from sources import handoff
+from sources import handoff, markdown_plain
 from sources import antigravity as ag_source
 from sources import claude_events
 from sources.claude_text import (assistant_search_words, human_turn_words, matches_project_id,
@@ -312,43 +312,21 @@ def iter_messages(path, source, admits=None):
                 yield line_number, claude_events.QUEUED_INPUT_ROLE, project_wake_words(text).strip()
 
 
-def _case_stable(form: str) -> bool:
-    """Whether ``form in line`` and ``form in line.lower()`` always agree.
-
-    True when no character of the form has case and none can appear in another
-    character's lowercase mapping. The one caseless character that does is U+0307, which
-    U+0130 lowercases into; tests/test_logbook_search_speed.py checks the whole Unicode
-    table so a future Python cannot change this silently. CJK text is case-stable, so a
-    Chinese or Japanese query skips lowercasing every line it reads.
-    """
-    return all(ch.lower() == ch == ch.upper() and ch != "\u0307" for ch in form)
+# CJK text is case-stable, so a Chinese or Japanese query skips lowercasing every line.
+_case_stable = markdown_plain._case_stable
 
 
 def line_prefilter(terms):
     """A test for whether a raw JSONL line can hold any term, or None to read every line.
 
     It is the dashboard matcher's rule (server._search_session): a term's text appears in
-    its raw line in one of server._raw_forms, compared lowercased. A term holding a
-    character JSON escapes cannot be found by substring, so such a query reads every line.
+    its raw line in one of server._raw_forms, possibly split by Markdown syntax
+    (markdown_plain.line_test), compared lowercased. A query holding a character JSON
+    escapes reads every line.
     """
     if any(c in term for term in terms for c in '"\\\n\r\t'):
         return None
-    forms = {form.lower() for term in terms for form in server._raw_forms(term)}
-    exact = tuple(sorted(form for form in forms if _case_stable(form)))
-    folded = tuple(sorted(forms.difference(exact)))
-
-    def admits(line: str) -> bool:
-        for form in exact:
-            if form in line:
-                return True
-        if folded:
-            lowered = line.lower()
-            for form in folded:
-                if form in lowered:
-                    return True
-        return False
-
-    return admits
+    return markdown_plain.line_test(terms)
 
 
 def _parse_since(value: Optional[str]) -> Optional[float]:
@@ -477,6 +455,18 @@ def search_sessions(
     paths = kept
 
     prefiltered = server._rg_prefilter(terms, paths)
+    # Markdown can split a term only in a few files. A Claude or Kimi file ripgrep finds no
+    # split term in is read with the as-written line test, which costs what a search cost
+    # before Markdown syntax was ignored; every other file keeps the full test.
+    scanned = set()
+    if admits is not None and prefiltered is not None:
+        scanned = {str(path) for path in paths if str(path) in prefiltered
+                   and not codex_source.is_codex_path(path)
+                   and not devin_source.is_devin_path(path) and not server._is_pi_path(path)
+                   and not ag_source.is_antigravity_path(path)}
+    split_files = server._rg_split_files(terms, sorted(scanned)) if scanned else None
+    written_only = (markdown_plain.line_test(terms, split=False)
+                    if split_files is not None else None)
     # Codex titles usually live outside transcript files, so ripgrep cannot see them.
     # Resolve only title-matching Codex IDs here; all other paths retain the cheap transcript
     # prefilter and avoid full metadata parsing.
@@ -560,28 +550,38 @@ def search_sessions(
         display_title = title_override or custom_title
         if role == "any" and any(term in f"{custom_title} {title_override}".lower() for term in terms):
             snippets.append({"role": "title", "line": None, "text": display_title})
+        file_admits = admits
+        if written_only is not None and str(path) in scanned and str(path) not in split_files:
+            file_admits = written_only
         try:
             resolved = str(path.resolve())
             messages = (codex_history.iter_messages(path) if item['source'] == 'codex' else
                         ((resolved, line, role, text)
-                         for line, role, text in iter_messages(path, item['source'], admits)))
+                         for line, role, text in iter_messages(path, item['source'], file_admits)))
             for evidence_path, line_number, message_role, text in messages:
                 if not text or message_role is None:
                     continue
                 if role != "any" and role != message_role:
                     continue
-                text_lower = text.lower()
-                line_terms = [term for term in terms if term in text_lower]
+                hay = markdown_plain.Text(text)
+                line_terms = [term for term in terms if hay.has(term)]
                 found.update(line_terms)
                 if line_terms and len(snippets) < 3:
-                    first = min(text_lower.find(term) for term in line_terms)
+                    # The text as written, unless no term is in it as written: then the
+                    # text without Markdown syntax, where the split term is whole.
+                    written = [hay.lower.find(term) for term in line_terms if term in hay.lower]
+                    if written:
+                        shown, first = text, min(written)
+                    else:
+                        shown = hay.plain
+                        first = min(hay.find(term)[1] for term in line_terms)
                     start = max(0, first - 90)
-                    end = min(len(text), first + 260)
-                    excerpt = re.sub(r"\s+", " ", text[start:end]).strip()
+                    end = min(len(shown), first + 260)
+                    excerpt = re.sub(r"\s+", " ", shown[start:end]).strip()
                     snippets.append({
                         "role": message_role, "line": line_number, "source_path": evidence_path,
                         "anchor_kind": "N" if item["source"] == "devin" else "L",
-                        "text": ("…" if start else "") + excerpt + ("…" if end < len(text) else ""),
+                        "text": ("…" if start else "") + excerpt + ("…" if end < len(shown) else ""),
                     })
         except (OSError, ValueError, sqlite3.Error):
             continue

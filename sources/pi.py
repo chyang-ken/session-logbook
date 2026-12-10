@@ -6,6 +6,7 @@ Format: https://pi.dev/docs/latest/session-format
 """
 import json
 from sources.activity import activity_fields
+from sources import markdown_plain
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -262,13 +263,15 @@ def search(path, terms, meta=None, title_override=""):
     snippets = [{"text": "Session title: " + (title_override or meta.get("custom_title", "")),
                  "role": "", "term": ""}] if found else []
     for _, role, text in iter_messages(path):
+        hay = markdown_plain.Text(text)
         for term in terms:
-            pos = text.lower().find(term)
-            if pos < 0:
+            hit = hay.find(term)
+            if hit is None:
                 continue
             found.add(term)
             if len(snippets) < 3:
-                snippets.append({"text": text[max(0, pos-60):pos+len(term)+60], "role": role, "term": term})
+                shown, pos = hit
+                snippets.append({"text": shown[max(0, pos-60):pos+len(term)+60], "role": role, "term": term})
     if any(term in str(meta.get("id", "")).lower() for term in terms):
         return snippets or [{"text": "Session ID: " + meta["id"], "role": "", "term": ""}]
     return snippets if len(found) == len(terms) else []
