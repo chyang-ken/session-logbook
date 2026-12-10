@@ -13,6 +13,9 @@
 <meta name="apple-mobile-web-app-title" content="Sessions">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="apple-touch-icon" href="/icon.svg">
+<!-- The monospace face is otherwise first requested when a transcript is drawn, and its arrival
+     then lays the whole transcript out a second time (half a second on a long Session). -->
+<link rel="preload" href="/vendor/fonts/jetbrains-mono-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <script src="/vendor/marked.umd.js"></script>
 <script src="/vendor/purify.min.js"></script>
 <style>
@@ -2535,6 +2538,10 @@
 <div class="toast" id="toast"></div>
 
 <script>
+// Decode both faces before anything is drawn (see the preload in <head>): a face that becomes
+// ready after a long transcript is laid out makes the browser lay all of it out again.
+document.fonts?.load('400 12px "JetBrains Mono"').catch(() => {});
+document.fonts?.load('400 12px "Inter"').catch(() => {});
 const SECTION_ORDER = ['starred', 'recent', 'dusty', 'archived'];
 const SECTION_LABELS = {
   starred:  {title: 'Starred'},

@@ -3,32 +3,134 @@
 Copied transcript content and priorCliSessionIds are deliberately insufficient.
 Only explicit rewind edges ending at the descriptor's current CLI session count.
 """
+import fnmatch
 import json
+import os
 from pathlib import Path
+import threading
+import time
 
 DESKTOP_ROOT = Path.home() / 'Library/Application Support/Claude/claude-code-sessions'
 
+# The descriptor keys this module reads. A descriptor file carries much more (on one machine
+# 1,003 files held 80 MB of JSON), and every list refresh and every opened Session used to
+# parse all of it twice. Parsed files are kept per root and reused while their stat
+# signature holds; only these keys are retained.
+DESCRIPTOR_KEYS = ('sessionId', 'cliSessionId', 'cwd', 'rewindEdges', 'priorCliSessionIds',
+                   'spawnedFrom', 'forkedFromSessionId')
+# A file modified this recently is read again on every call, and its content rather than its
+# stat signature identifies it: two writes inside one filesystem timestamp tick can leave the
+# size and the modification time unchanged (the "racily clean" case git guards against).
+RACY_SECONDS = 2.0
+_descriptor_files = {}  # str(root) -> {str(path): (stat signature, kept descriptor)}
+_descriptor_lock = threading.Lock()
+_DESCRIPTOR_ROOTS_KEPT = 8
+_resolved = {}  # path string -> (resolved string, monotonic time it was resolved)
+RESOLVE_TTL = 60.0
+stats = {'descriptor_reads': 0, 'descriptor_reuses': 0}
+
+
+def _read_descriptor(path):
+    try:
+        value = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(value, dict):
+        return None
+    return {key: value[key] for key in DESCRIPTOR_KEYS if key in value}
+
+
+def descriptor_snapshot(root=None):
+    """`(signature, descriptors)` for every readable descriptor under `root`, in path order.
+
+    `signature` changes whenever any descriptor may have: a file is added, removed or
+    rewritten, or was modified too recently for its stat signature to be trusted. Callers may
+    memoize anything derived from the descriptors on it. The descriptors are shared between
+    calls: read them, never change them.
+    """
+    root = DESKTOP_ROOT if root is None else root
+    key = str(root)
+    with _descriptor_lock:
+        known = _descriptor_files.get(key, {})
+    kept, signature, result = {}, [], []
+    now = time.time()
+    for name in _descriptor_paths(key):
+        try:
+            st = os.stat(name)
+        except OSError:
+            continue
+        stamp = (st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+        cached = known.get(name)
+        if cached is not None and cached[0] == stamp:
+            value = cached[1]
+            stats['descriptor_reuses'] += 1
+        else:
+            value = _read_descriptor(Path(name))
+            stats['descriptor_reads'] += 1
+        racy = now - max(st.st_mtime_ns, st.st_ctime_ns) / 1e9 < RACY_SECONDS
+        if value is None:
+            signature.append((name, stamp, None))
+            continue
+        if racy:
+            signature.append((name, stamp, json.dumps(value, sort_keys=True)))
+        else:
+            signature.append((name, stamp))
+            kept[name] = (stamp, value)
+        result.append(value)
+    with _descriptor_lock:
+        _descriptor_files.pop(key, None)
+        _descriptor_files[key] = kept
+        while len(_descriptor_files) > _DESCRIPTOR_ROOTS_KEPT:
+            _descriptor_files.pop(next(iter(_descriptor_files)))
+    return tuple(signature), result
+
+
+def _descriptor_paths(root):
+    """What `sorted(Path(root).glob('*/*/local_*.json'))` names, as strings, in the same order.
+
+    Hand-rolled because this runs on every list refresh and every opened Session, and
+    pathlib's glob and Path ordering cost far more than the two directory levels they walk.
+    """
+    def entries(directory, keep):
+        try:
+            with os.scandir(directory) as found:
+                return [entry.path for entry in found if keep(entry)]
+        except OSError:
+            return []
+
+    def is_dir(entry):
+        try:
+            return entry.is_dir()
+        except OSError:
+            return False
+
+    found = []
+    for account in entries(root, is_dir):
+        for folder in entries(account, is_dir):
+            found.extend(entries(folder, lambda e: fnmatch.fnmatchcase(e.name, 'local_*.json')))
+    # Path ordering compares path components, which is not plain string order ('-' < '/').
+    return sorted(found, key=lambda name: name.split(os.sep))
+
 
 def _descriptors(root):
-    result = []
-    try:
-        paths = sorted(Path(root).glob('*/*/local_*.json'))
-    except OSError:
-        return result
-    for path in paths:
-        try:
-            value = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        if isinstance(value, dict):
-            result.append(value)
-    return result
+    return descriptor_snapshot(root)[1]
 
 
 def _project(value):
     if not isinstance(value, str) or not value or not Path(value).is_absolute():
         return None
-    return str(Path(value).resolve())
+    # Resolving touches the filesystem once per path component, and the same few hundred
+    # directories are asked about thousands of times per list refresh. A symlink that moves
+    # is picked up within RESOLVE_TTL.
+    now = time.monotonic()
+    cached = _resolved.get(value)
+    if cached is not None and now - cached[1] < RESOLVE_TTL:
+        return cached[0]
+    resolved = str(Path(value).resolve())
+    if len(_resolved) > 65536:
+        _resolved.clear()
+    _resolved[value] = (resolved, now)
+    return resolved
 
 
 def _identity(value):
@@ -47,21 +149,49 @@ def _in_project(value, project):
         return False
 
 
-def annotate_sessions(items, descriptor_root=None):
+def annotate_sessions(items, descriptor_root=None, in_place=False):
     """Return copied cards with verified rewind metadata; never remove cards.
 
     Current cards receive ``rewind_history`` (newest ancestor first). Older
     cards receive ``rewind_current_session_id``. Every annotated card receives
     ``desktop_session_id``. Consumers decide whether to collapse older cards.
     Ambiguous, unavailable, or inconsistent evidence leaves cards unchanged.
+    ``in_place`` annotates the given cards instead, for a caller that already owns copies.
     """
-    result = [dict(item) for item in items]
+    result = list(items) if in_place else [dict(item) for item in items]
     # Repeated enrichment cannot retain a relationship after its evidence changes.
     for item in result:
         for key in ('rewind_history', 'rewind_current_session_id', 'desktop_session_id'):
             item.pop(key, None)
+    chains, by_id = _rewind_chains(result, descriptor_root)
+    for desktop, current, chain, edges in chains:
+        for sid in chain[1:]:
+            by_id[sid][0].update(desktop_session_id=desktop, rewind_current_session_id=current)
+        by_id[current][0].update(desktop_session_id=desktop,
+                                 rewind_history=_rewind_history(chain, edges, by_id))
+    return result
+
+
+def _rewind_history(chain, edges, by_id):
+    history = []
+    for sid, edge in zip(chain[1:], edges):
+        item = by_id[sid][0]
+        history.append({'session_id': sid,
+                        'title': item.get('display_title') or item.get('title_override')
+                        or item.get('custom_title') or sid,
+                        'rewound_at': edge.get('at'), 'fork_point': edge['forkPoint']})
+    return history
+
+
+def _rewind_chains(items, descriptor_root=None):
+    """`(chains, by_id)`: the verified rewind chains and the Claude cards by id.
+
+    A chain is `(desktop id, current record id, [current, parent, ...], [edge, ...])`. No two
+    chains share a record. `items` is only read, so a caller that needs one record's fields
+    does not have to copy every card first.
+    """
     by_id = {}
-    for item in result:
+    for item in items:
         if item.get('source', 'claude') == 'claude':
             by_id.setdefault(item.get('id'), []).append(item)
     descriptors = _descriptors(DESKTOP_ROOT if descriptor_root is None else descriptor_root)
@@ -130,28 +260,24 @@ def annotate_sessions(items, descriptor_root=None):
     for desktop, current, chain, edges in proposals:
         for sid in chain:
             owners.setdefault(sid, set()).add(desktop)
-    for desktop, current, chain, edges in proposals:
-        if any(len(owners[sid]) != 1 for sid in chain):
-            continue
-        history = []
-        for sid, edge in zip(chain[1:], edges):
-            item = by_id[sid][0]
-            item.update(desktop_session_id=desktop, rewind_current_session_id=current)
-            history.append({'session_id': sid,
-                            'title': item.get('display_title') or item.get('title_override')
-                            or item.get('custom_title') or sid,
-                            'rewound_at': edge.get('at'), 'fork_point': edge['forkPoint']})
-        by_id[current][0].update(desktop_session_id=desktop, rewind_history=history)
-    return result
+    chains = [proposal for proposal in proposals
+              if all(len(owners[sid]) == 1 for sid in proposal[2])]
+    return chains, by_id
 
 
 def metadata_for_session(session_id, items, descriptor_root=None):
-    """Return only relationship fields for a selected card (no implicit scan)."""
-    for item in annotate_sessions(items, descriptor_root):
-        if item.get('id') == session_id:
-            return {key: item[key] for key in
-                    ('desktop_session_id', 'rewind_history', 'rewind_current_session_id')
-                    if key in item}
+    """Return only relationship fields for a selected card (no implicit scan).
+
+    The same fields `annotate_sessions` stamps on that card, without copying every card.
+    """
+    chains, by_id = _rewind_chains(items, descriptor_root)
+    for desktop, current, chain, edges in chains:
+        if session_id == current:
+            return {'desktop_session_id': desktop,
+                    'rewind_history': _rewind_history(chain, edges, by_id)}
+        if session_id in chain[1:]:
+            return {'desktop_session_id': desktop, 'rewind_current_session_id': current}
+    return {}
     return {}
 
 

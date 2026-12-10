@@ -30,7 +30,7 @@ from sources.claude_text import (SYSTEM_USER_PREFIXES_EVENT, SYSTEM_USER_PREFIXE
                                  matches_project_id, project_message_ids, project_wake_words,
                                  normalize_record)
 from sources.activity import activity_fields, activity_time
-from sources import claude_history, claude_desktop, claude_window
+from sources import claude_history, claude_desktop, claude_window, history_index
 from sources import codex as codex_source
 from sources import devin as devin_source
 
@@ -607,6 +607,33 @@ def _remove_cwd_index_for_path(key: str):
     return removed
 
 
+def _claude_transcript_paths():
+    """`<project dir>/*.jsonl` under PROJECTS_DIR, as strings, in directory order.
+
+    What `PROJECTS_DIR.iterdir()` + `glob("*.jsonl")` produced, without pathlib's per-entry
+    overhead: the walk covers a few thousand directories on every scan, and a scan runs every
+    few seconds while a dashboard is open.
+    """
+    try:
+        with os.scandir(PROJECTS_DIR) as entries:
+            projects = []
+            for entry in entries:
+                try:
+                    if entry.is_dir():
+                        projects.append(entry.path)
+                except OSError:
+                    continue
+    except OSError:
+        return
+    for project in projects:
+        try:
+            with os.scandir(project) as entries:
+                names = [entry.path for entry in entries if entry.name.endswith(".jsonl")]
+        except OSError:
+            continue
+        yield from names
+
+
 def _build_cwd_map(force: bool = False):
     """Scan all jsonl files to build the dir_name -> cwd reverse map and cwd sequence cache.
 
@@ -618,45 +645,42 @@ def _build_cwd_map(force: bool = False):
     if not PROJECTS_DIR.exists():
         return changed, seen
     cwd_seq_changed = False
-    for project_dir in PROJECTS_DIR.iterdir():
-        if not project_dir.is_dir():
+    for key in _claude_transcript_paths():
+        seen.add(key)
+        try:
+            stamp = os.stat(key)
+        except FileNotFoundError:
             continue
-        for jsonl_path in project_dir.glob("*.jsonl"):
-            key = str(jsonl_path)
-            seen.add(key)
-            try:
-                stamp = jsonl_path.stat()
-            except FileNotFoundError:
-                continue
-            cached = _cache.get(key)
-            signature = _claude_stamp(stamp)
-            unchanged = (
-                cached is not None
-                and not cached.get("parse_error")
-                and cached.get("mtime") == stamp.st_mtime
-                and cached.get("size") == stamp.st_size
-                and _CLAUDE_STAMPS.get(key, signature) == signature
-                and key in _CWD_INDEX_SEEN
-            )
-            if not force and unchanged:
-                if key not in _CLAUDE_STAMPS:  # Adopt the legacy warm cache without rereading.
-                    _CLAUDE_STAMPS[key] = signature
-                    _mark_scan_cache_dirty()
-                continue
-            try:
-                previous = _CLAUDE_CURSORS.pop(key, None)
-                facts, cursor = _scan_changed_claude(jsonl_path, signature, previous)
-                if signature != _claude_stamp(jsonl_path.stat()):
-                    continue
-            except OSError:
-                continue  # The previous cache entry stays in place and is retried.
-            changed[key] = (signature, facts, cursor)
-            if key not in _CWD_INDEX_SEEN:
+        cached = _cache.get(key)
+        signature = _claude_stamp(stamp)
+        unchanged = (
+            cached is not None
+            and not cached.get("parse_error")
+            and cached.get("mtime") == stamp.st_mtime
+            and cached.get("size") == stamp.st_size
+            and _CLAUDE_STAMPS.get(key, signature) == signature
+            and key in _CWD_INDEX_SEEN
+        )
+        if not force and unchanged:
+            if key not in _CLAUDE_STAMPS:  # Adopt the legacy warm cache without rereading.
+                _CLAUDE_STAMPS[key] = signature
                 _mark_scan_cache_dirty()
-            _CWD_INDEX_SEEN.add(key)
-            if _CWD_SEQ.get(key) != facts.cwds:
-                _set_cwd_sequence(key, facts.cwds)
-                cwd_seq_changed = True
+            continue
+        jsonl_path = Path(key)
+        try:
+            previous = _CLAUDE_CURSORS.pop(key, None)
+            facts, cursor = _scan_changed_claude(jsonl_path, signature, previous)
+            if signature != _claude_stamp(jsonl_path.stat()):
+                continue
+        except OSError:
+            continue  # The previous cache entry stays in place and is retried.
+        changed[key] = (signature, facts, cursor)
+        if key not in _CWD_INDEX_SEEN:
+            _mark_scan_cache_dirty()
+        _CWD_INDEX_SEEN.add(key)
+        if _CWD_SEQ.get(key) != facts.cwds:
+            _set_cwd_sequence(key, facts.cwds)
+            cwd_seq_changed = True
     if cwd_seq_changed:
         _rebuild_cwd_truth_map_from_seq()
     return changed, seen
@@ -1558,6 +1582,54 @@ def extract_conversation(jsonl_path, include_rewound=False, with_lines=False):
         'jsonl_path': str(jsonl_path),
         **claude_history.describe(jsonl_path),
     }
+
+
+# Parsed Claude conversations. Opening a long Session parses every record of its file (about
+# 2 s for an 80,000-line file); opening it again, in a second tab, or in the full page after the
+# overlay reuses the parse while the file's own stat signature holds. Only the comparison with
+# sibling files (claude_history.describe, memoized separately) is redone per request: a sibling
+# growing must not throw away the parse of a file that did not change. Bounded by the text held.
+_CONVERSATIONS = OrderedDict()  # (path, signature, include_rewound, with_lines) -> (weight, body)
+_CONVERSATIONS_LOCK = threading.Lock()
+CONVERSATION_CACHE_CHARS = 48_000_000
+conversation_cache_stats = {"parsed": 0, "reused": 0}
+
+
+def _conversation_weight(conv):
+    return sum(len(turn.get("text") or "") + 200 for turn in conv["turns"])
+
+
+def _cached_conversation(jsonl, include_rewound, with_lines):
+    """`extract_conversation` through the cache. The caller owns the dict and its turns."""
+    path = Path(jsonl).resolve()
+    signature = tuple(history_index.signature(path))
+    key = (str(path), signature, include_rewound, with_lines)
+    with _CONVERSATIONS_LOCK:
+        found = _CONVERSATIONS.get(key)
+        if found is not None:
+            _CONVERSATIONS.move_to_end(key)
+    if found is None:
+        body = _read_while_written(
+            lambda: extract_conversation(jsonl, include_rewound=include_rewound,
+                                         with_lines=with_lines))
+        conversation_cache_stats["parsed"] += 1
+        weight = _conversation_weight(body)
+        # Keep the parse only if the file did not move while it was read, so a cached body is
+        # never newer or older than the signature it is filed under.
+        if weight <= CONVERSATION_CACHE_CHARS and tuple(history_index.signature(path)) == signature:
+            with _CONVERSATIONS_LOCK:
+                _CONVERSATIONS[key] = (weight, body)
+                total = sum(w for w, _ in _CONVERSATIONS.values())
+                while total > CONVERSATION_CACHE_CHARS and len(_CONVERSATIONS) > 1:
+                    total -= _CONVERSATIONS.popitem(last=False)[1][0]
+    else:
+        body = found[1]
+        conversation_cache_stats["reused"] += 1
+    # Everything but the comparison with sibling files is read from this file alone; that
+    # comparison is taken fresh (it replaces the cached copy's keys in place). Handlers stamp
+    # window tags onto turns and request fields onto the dict, so they get copies.
+    return {**body, "turns": [dict(turn) for turn in body["turns"]],
+            **claude_history.describe(jsonl)}
 
 
 _TRANSCRIPT_EVENT_LABELS = {
@@ -2463,17 +2535,51 @@ def _conversation_views():
         return _conversation_memo["by_record"], _conversation_memo["index"]
     if not _cache:
         load_scan_cache()
+    generation = _cache_generation
     metas = _dedup_by_id(sorted(_cache.values(), key=activity_time, reverse=True))
+    by_record, index = identity_facts(metas)
+    _conversation_memo.update(generation=generation, at=now,
+                              by_record=by_record, index=index)
+    return by_record, index
+
+
+# key -> (facts by record id, current record by conversation id). Two slots: the list and the
+# reader can ask with record sets a scan apart, and must not evict each other's answer.
+_identity_memo = OrderedDict()
+_identity_memo_lock = threading.Lock()
+identity_stats = {"computed": 0, "reused": 0}
+
+
+def identity_facts(metas, descriptor_root=None):
+    """(facts by record id, current record by conversation id) for these record metas.
+
+    Memoized on what identity actually reads -- the cards' IDENTITY_FIELDS and the Desktop
+    descriptors -- rather than on the scan generation, which moves every time any transcript
+    grows: on a machine where agents are writing, that was every few seconds, so identity
+    for ~10,000 records was recomputed for nearly every list refresh and opened Session.
+    The facts are shared between callers: read them, never change them.
+    """
+    signature, _ = claude_desktop.descriptor_snapshot(descriptor_root)
+    key = (session_identity.identity_key(metas), signature, str(descriptor_root))
+    with _identity_memo_lock:
+        found = _identity_memo.get(key)
+        if found is not None:
+            _identity_memo.move_to_end(key)
+            identity_stats["reused"] += 1
+            return found
     by_record, index = {}, {}
-    for item in annotate_conversations(metas):
-        facts = {key: item[key] for key in CONVERSATION_FIELDS if key in item}
+    for item in annotate_conversations(metas, descriptor_root):
+        facts = {k: item[k] for k in CONVERSATION_FIELDS if k in item}
         by_record[item["id"]] = facts
         conversation_id = facts.get("conversation_id")
         current = facts.get("conversation_current_id")
         if conversation_id and current and conversation_id != current:
             index[conversation_id] = current
-    _conversation_memo.update(generation=_cache_generation, at=now,
-                              by_record=by_record, index=index)
+    identity_stats["computed"] += 1
+    with _identity_memo_lock:
+        _identity_memo[key] = (by_record, index)
+        while len(_identity_memo) > 2:
+            _identity_memo.popitem(last=False)
     return by_record, index
 
 
@@ -2547,12 +2653,13 @@ def _session_cards(items, conversation_facts=None, state=None):
         item["human_confirmed"] = bool(st.get("human_confirmed"))
         result.append(item)
     if any(item["source"] == "claude" for item in result):
-        result = claude_desktop.annotate_sessions(result)
+        result = claude_desktop.annotate_sessions(result, in_place=True)  # copies made above
     if conversation_facts is None:
-        result = annotate_conversations(result)
-    else:
-        for item in result:
-            item.update(conversation_facts.get(item["id"], {}))
+        # Identity reads only IDENTITY_FIELDS, which the state applied above never touches,
+        # so the memo answer for the bare records is the answer for these cards.
+        conversation_facts = identity_facts(items)[0]
+    for item in result:
+        item.update(conversation_facts.get(item["id"], {}))
     for item in result:
         sid = item["id"]
         if (item.get("conversation_current_id") or sid) != sid:
@@ -2609,14 +2716,7 @@ def _feed_cards(cold, refresh_after):
     now = time.monotonic()
     generation, items = _feed_scan(refresh_after)
     if cold or refresh_after is not None or now - _feed_descriptor_check >= CONVERSATION_MEMO_TTL:
-        descriptors = []
-        for path in claude_desktop.DESKTOP_ROOT.glob("*/*/local_*.json"):
-            try:
-                st = path.stat()
-            except OSError:
-                continue
-            descriptors.append((str(path), st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns))
-        _feed_descriptors = tuple(sorted(descriptors))
+        _feed_descriptors = claude_desktop.descriptor_snapshot()[0]
         _feed_descriptor_check = now
     stamp = (generation, _feed_descriptors)
     state = _state.copy()  # State writers replace entries; keep the version this feed publishes.
@@ -4345,9 +4445,7 @@ class Handler(BaseHTTPRequestHandler):
                                        if part['path'] == str(Path(jsonl).resolve())), None) if window else None
                     if part_index is None:
                         window = None
-                    conv = _read_while_written(
-                        lambda: extract_conversation(jsonl, include_rewound=include_rewound,
-                                                     with_lines=window is not None))
+                    conv = _cached_conversation(jsonl, include_rewound, window is not None)
                     conv.update(desktop_meta)
                     if window is not None:
                         # Rows an earlier file already holds, and rows this file did not carry on:
@@ -4631,6 +4729,15 @@ class Handler(BaseHTTPRequestHandler):
 
 
 # ---------- Main ----------
+def _warm_dashboard():
+    started = time.time()
+    try:
+        _session_feed.page({"limit": ["1"]})
+        print(f"[info] dashboard warmed in {time.time() - started:.1f}s", flush=True)
+    except Exception as e:  # a warm-up must never take the server down
+        print(f"[warn] dashboard warm-up failed: {type(e).__name__}: {e}", file=sys.stderr)
+
+
 def main(argv=None):
     global PORT
     args = parse_args(argv)
@@ -4658,6 +4765,10 @@ def main(argv=None):
         search_text.kick(_search_text_items(
             [Path(m["jsonl_path"]) for _, m in _search_order()]), store)
         print(f"[info] search text: {store}")
+    # The first list request after a start would otherwise parse every Desktop descriptor and
+    # compute conversation identity for the whole library while the page waits (seconds on a
+    # large library). Do it now, in the background, so the first page load finds it done.
+    threading.Thread(target=_warm_dashboard, daemon=True).start()
     print(f"[info] listening on http://{HOST}:{PORT}")
     server = ThreadingHTTPServer((HOST, PORT), Handler)
     try:

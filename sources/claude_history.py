@@ -4,12 +4,15 @@ The selected file owns its transcript. Related files remain separate evidence;
 shared UUIDs never cause a session to resolve to a different ID automatically.
 The rebuildable index contains coordinates and hashes, never message bodies.
 """
+from collections import OrderedDict
 from contextlib import closing
+import copy
 import hashlib
 import os
 import json
 from pathlib import Path
 import sqlite3
+import threading
 
 from sources import history_index
 from sources.claude_text import anchored_user_text, normalize_record, project_relay_text
@@ -91,10 +94,18 @@ def summary(path):
     if old and old.get('schema') == SCHEMA and old.get('signature') == signature:
         _MEMORY[str(path)] = old
         return old
-    append = (old and old.get('schema') == SCHEMA and old['signature'][:2] == signature[:2]
-              and signature[2] >= old['end']
-              and history_index.digest(path, old['end']).hexdigest() == old['digest'])
-    value = json.loads(json.dumps(old)) if append else {
+    prefix = (history_index.digest(path, old['end'])
+              if old and old.get('schema') == SCHEMA and old['signature'][:2] == signature[:2]
+              and signature[2] >= old['end'] else None)
+    append = prefix is not None and prefix.hexdigest() == old['digest']
+    # The digest covers every complete line indexed so far. It is extended with exactly the
+    # bytes read below instead of hashing the whole file again afterwards: a live transcript
+    # of a few hundred MB was hashed twice in full each time it grew.
+    hasher = prefix if append else hashlib.sha256()
+    # Rows are never edited once written, so an append copies the lists, not every row (a
+    # JSON round trip of every row used to run each time a long, live transcript grew).
+    value = dict(old, rows=list(old['rows']), compactions=list(old['compactions']),
+                 session_ids=list(old['session_ids']), issues=list(old['issues'])) if append else {
         'schema': SCHEMA, 'rows': [], 'compactions': [], 'session_ids': [],
         'end': 0, 'total_lines': 0, 'issues': []}
     with path.open('rb') as stream:
@@ -104,6 +115,7 @@ def summary(path):
             raw = stream.readline()
             if not raw or not raw.endswith(b'\n'):
                 break
+            hasher.update(raw)
             value['total_lines'] += 1
             value['end'] = stream.tell()
             line = value['total_lines']
@@ -135,7 +147,7 @@ def summary(path):
         raise ValueError('Claude source changed during indexing; retry the read')
     value['physical_lines'] = value['total_lines'] + int(signature[2] > value['end'])
     value['signature'] = signature
-    value['digest'] = history_index.digest(path, value['end']).hexdigest()
+    value['digest'] = hasher.hexdigest()
     if history_index.signature(path) != signature:
         raise ValueError('Claude source changed during indexing; retry the read')
     _MEMORY[str(path)] = value
@@ -157,10 +169,75 @@ def _uuids(value):
     return result
 
 
+# describe() compares the selected file with every sibling in its project directory, and the
+# reader asks for it on every open and every live poll (twice per open). A busy directory has
+# dozens of siblings with tens of thousands of rows between them, so both the answer and each
+# file's uuid map are kept while the stat signatures they were computed from hold -- the same
+# signatures summary() already trusts.
+_DESCRIBED = OrderedDict()  # str(path) -> (key, value)
+_UUID_MAPS = OrderedDict()  # (str(path), signature) -> uuid map
+_DESCRIBED_KEPT = 256
+_UUID_MAPS_KEPT = 1024
+_memo_lock = threading.Lock()
+describe_stats = {'computed': 0, 'reused': 0}
+
+
+def _uuids_of(path, value):
+    key = (str(path), tuple(value['signature']))
+    with _memo_lock:
+        found = _UUID_MAPS.get(key)
+        if found is not None:
+            _UUID_MAPS.move_to_end(key)
+            return found
+    found = _uuids(value)
+    with _memo_lock:
+        _UUID_MAPS[key] = found
+        while len(_UUID_MAPS) > _UUID_MAPS_KEPT:
+            _UUID_MAPS.popitem(last=False)
+    return found
+
+
+def _describe_key(path):
+    """Stat signatures of the selected file and its siblings, or None if one cannot be read."""
+    try:
+        siblings = []
+        with os.scandir(path.parent) as entries:
+            for entry in entries:
+                if entry.name.endswith('.jsonl') and entry.path != str(path):
+                    try:
+                        siblings.append((entry.path, tuple(history_index.signature(entry.path))))
+                    except OSError:
+                        siblings.append((entry.path, None))
+        return SCHEMA, tuple(history_index.signature(path)), tuple(sorted(siblings))
+    except OSError:
+        return None
+
+
 def describe(path):
     path = Path(path).resolve()
+    key = _describe_key(path)
+    if key is not None:
+        with _memo_lock:
+            found = _DESCRIBED.get(str(path))
+            if found is not None and found[0] == key:
+                _DESCRIBED.move_to_end(str(path))
+                describe_stats['reused'] += 1
+                return copy.deepcopy(found[1])
+    value = _describe(path)
+    describe_stats['computed'] += 1
+    # Keep only an answer whose inputs held still while it was computed.
+    if key is not None and _describe_key(path) == key:
+        with _memo_lock:
+            _DESCRIBED[str(path)] = (key, copy.deepcopy(value))
+            _DESCRIBED.move_to_end(str(path))
+            while len(_DESCRIBED) > _DESCRIBED_KEPT:
+                _DESCRIBED.popitem(last=False)
+    return value
+
+
+def _describe(path):
     current = summary(path)
-    own = _uuids(current)
+    own = _uuids_of(path, current)
     sources = [{'relation': 'selected', 'path': str(path),
                 'session_id': session_id(path, current), 'first_line': 1,
                 'last_line': current['total_lines']}]
@@ -178,7 +255,7 @@ def describe(path):
             candidate = summary(other)
         except (OSError, ValueError):
             continue
-        shared = own.keys() & _uuids(candidate).keys()
+        shared = own.keys() & _uuids_of(other, candidate).keys()
         if not shared:
             continue
         matches = [row for row in candidate['rows'] if row['uuid'] in shared]

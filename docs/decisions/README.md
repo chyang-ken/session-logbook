@@ -60,6 +60,10 @@ The nine below were written over two days by parallel branches and are best read
 
 ### Retrieval, sources and scope
 
+- [`2026-12-09-library-memos.md`](2026-12-09-library-memos.md) — the list and the reader
+  memoize whole-library facts (Desktop descriptors, conversation identity, sibling
+  comparison, parsed conversations) on exactly what they read, not on the scan generation.
+
 - [Incremental Claude list scans](2026-12-07-incremental-claude-list-scan.md) retain
   complete-line facts and bound transcript reads on ordinary appends to large sessions.
 
