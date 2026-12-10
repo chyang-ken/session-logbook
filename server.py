@@ -3158,6 +3158,49 @@ def _rg_prefilter(terms, paths):
     return candidate or set()
 
 
+def _rg_split_files(terms, paths):
+    """Paths in which some term may occur split by Markdown syntax; None when unknown.
+
+    One ripgrep pass per term with markdown_plain.split_pattern, unioned across terms
+    (a split in a file that lacks another term still counts). A file outside the result
+    can hold a term only as written, so the Agent CLI tests its lines with the cheaper
+    as-written test. None - ripgrep missing or failing, or a term too long for the
+    pattern - means every file keeps the full test.
+    """
+    rg_executable = _find_ripgrep()
+    if not rg_executable:
+        return None
+    path_strs = [str(p) for p in paths]
+    found = set()
+    for term in terms:
+        if not markdown_plain.can_split(term):
+            continue
+        pattern = markdown_plain.split_pattern(term)
+        if pattern is None:
+            return None
+        fixed = [rg_executable, "-l", "-i", "--no-messages", "-e", pattern, "--"]
+        fixed_bytes = sum(len(os.fsencode(arg)) + 1 for arg in fixed)
+        batch, batch_bytes, batches = [], fixed_bytes, []
+        for path_str in path_strs:
+            arg_bytes = len(os.fsencode(path_str)) + 1
+            if batch and batch_bytes + arg_bytes > RIPGREP_ARG_CHUNK_BYTES:
+                batches.append(batch)
+                batch, batch_bytes = [], fixed_bytes
+            batch.append(path_str)
+            batch_bytes += arg_bytes
+        if batch:
+            batches.append(batch)
+        for path_batch in batches:
+            try:
+                r = subprocess.run([*fixed, *path_batch], capture_output=True, timeout=60)
+            except (OSError, subprocess.TimeoutExpired):
+                return None
+            if r.returncode not in (0, 1):
+                return None
+            found.update(line for line in r.stdout.decode("utf-8", "replace").splitlines() if line)
+    return found
+
+
 def _search_text_dir():
     """Where search-text sidecars live, or None to search raw files only.
 

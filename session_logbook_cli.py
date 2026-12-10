@@ -455,6 +455,18 @@ def search_sessions(
     paths = kept
 
     prefiltered = server._rg_prefilter(terms, paths)
+    # Markdown can split a term only in a few files. A Claude or Kimi file ripgrep finds no
+    # split term in is read with the as-written line test, which costs what a search cost
+    # before Markdown syntax was ignored; every other file keeps the full test.
+    scanned = set()
+    if admits is not None and prefiltered is not None:
+        scanned = {str(path) for path in paths if str(path) in prefiltered
+                   and not codex_source.is_codex_path(path)
+                   and not devin_source.is_devin_path(path) and not server._is_pi_path(path)
+                   and not ag_source.is_antigravity_path(path)}
+    split_files = server._rg_split_files(terms, sorted(scanned)) if scanned else None
+    written_only = (markdown_plain.line_test(terms, split=False)
+                    if split_files is not None else None)
     # Codex titles usually live outside transcript files, so ripgrep cannot see them.
     # Resolve only title-matching Codex IDs here; all other paths retain the cheap transcript
     # prefilter and avoid full metadata parsing.
@@ -538,11 +550,14 @@ def search_sessions(
         display_title = title_override or custom_title
         if role == "any" and any(term in f"{custom_title} {title_override}".lower() for term in terms):
             snippets.append({"role": "title", "line": None, "text": display_title})
+        file_admits = admits
+        if written_only is not None and str(path) in scanned and str(path) not in split_files:
+            file_admits = written_only
         try:
             resolved = str(path.resolve())
             messages = (codex_history.iter_messages(path) if item['source'] == 'codex' else
                         ((resolved, line, role, text)
-                         for line, role, text in iter_messages(path, item['source'], admits)))
+                         for line, role, text in iter_messages(path, item['source'], file_admits)))
             for evidence_path, line_number, message_role, text in messages:
                 if not text or message_role is None:
                     continue

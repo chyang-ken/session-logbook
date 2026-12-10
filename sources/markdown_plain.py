@@ -143,26 +143,59 @@ def _spellings(char):
     return found
 
 
+def _raw_char(c):
+    """One character of a term as a raw-line regex: any of its spellings."""
+    spellings = [re.escape(s) for s in _spellings(c)]
+    return spellings[0] if len(spellings) == 1 else "(?:" + "|".join(spellings) + ")"
+
+
 def raw_pattern(term):
     """A regex every raw JSONL line must match if a message in it can match `term`.
 
     The raw-line counterpart of pattern(): each character may also be spelled the way
     JSON and the HTML escaping of Project envelopes write it (see server._raw_forms).
     """
-    parts = []
-    for c in term:
-        spellings = [re.escape(s) for s in _spellings(c)]
-        parts.append(spellings[0] if len(spellings) == 1
-                     else "(?:" + "|".join(spellings) + ")")
-    return GAP.join(parts)
+    return GAP.join(_raw_char(c) for c in term)
 
 
-def line_test(terms, raw=True):
+# split_pattern() grows with the square of the term's length; past this a caller treats
+# every file as possibly holding a split term.
+SPLIT_PATTERN_MAX = 32
+
+
+def can_split(term):
+    """Whether Markdown syntax can split `term` so that only plain() text holds it.
+
+    A one-character term cannot be split, and a term holding a character plain() always
+    removes can never be in plain() text, so either matches only as written.
+    """
+    return len(term) > 1 and not any(c in DROPPED for c in term)
+
+
+def split_pattern(term):
+    """A raw-line regex for `term` with at least one non-empty gap, or None if too long.
+
+    raw_pattern() also matches the term as written. This one matches only where syntax
+    sits inside the term, so a file it finds nothing in needs only the as-written test
+    (line_test(split=False)), which costs what search cost before Markdown was ignored.
+    It is an alternation over where the first non-empty gap falls.
+    """
+    if len(term) > SPLIT_PATTERN_MAX:
+        return None
+    parts = [_raw_char(c) for c in term]
+    gap_plus = GAP[:-1] + "+"
+    return "(?:" + "|".join("".join(parts[:k]) + gap_plus + GAP.join(parts[k:])
+                            for k in range(1, len(parts))) + ")"
+
+
+def line_test(terms, raw=True, split=True):
     """A fast test for whether one line can hold any of `terms` (all lowercase).
 
     The line is compared lowercased, as the matchers compare a message, unless every
-    character of the patterns is caseless. The bare spellings are tried first with a
-    substring search; the gap pattern runs only on a line none of them is in.
+    character is caseless. The spellings as written are tried first with a substring
+    search. With `split`, a term's gap pattern then runs, one term at a time, and only on
+    a line holding every character the term must contain there. With split=False only
+    the spellings as written count: for a file known to hold no term split by syntax.
     """
     build = raw_pattern if raw else pattern
     spellings = set()
@@ -171,21 +204,32 @@ def line_test(terms, raw=True):
             spellings.update(form.lower() for form in raw_forms(term))
         else:
             spellings.add(term)
-    compiled = re.compile("|".join("(?:%s)" % build(term) for term in terms))
     exact = tuple(sorted(form for form in spellings if _case_stable(form)))
     folded = tuple(sorted(spellings.difference(exact)))
+    # (characters every split occurrence holds as themselves, compiled gap pattern)
+    gapped = []
+    if split:
+        for term in terms:
+            if can_split(term):
+                needed = "".join(sorted({c for c in term
+                                         if not raw or _spellings(c) == [c]}))
+                gapped.append((needed, re.compile(build(term))))
+    caseless = not folded and all(_case_stable(needed) for needed, _ in gapped)
 
     def admits(line):
         for form in exact:
             if form in line:
                 return True
-        if not folded:
-            return compiled.search(line) is not None
-        lowered = line.lower()
+        if not folded and not gapped:
+            return False
+        text = line if caseless else line.lower()
         for form in folded:
-            if form in lowered:
+            if form in text:
                 return True
-        return compiled.search(lowered) is not None
+        for needed, compiled in gapped:
+            if all(c in text for c in needed) and compiled.search(text) is not None:
+                return True
+        return False
 
     return admits
 
@@ -211,4 +255,4 @@ def _case_stable(form):
     U+0130 lowercases into; tests/test_logbook_search_speed.py checks the whole Unicode
     table so a future Python cannot change this silently.
     """
-    return all(ch.lower() == ch == ch.upper() and ch != "̇" for ch in form)
+    return all(ch.lower() == ch == ch.upper() and ch != "\u0307" for ch in form)

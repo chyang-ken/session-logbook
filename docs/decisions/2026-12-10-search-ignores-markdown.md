@@ -15,6 +15,11 @@ between its characters (`pattern` for decoded text, `raw_pattern` for raw JSONL 
 which also allows each character's JSON and HTML-escaped spellings). The sidecar store is
 unchanged: it holds the text as written, and the pattern finds a Markdown-split term in it.
 
+The Agent CLI tests every line of a candidate file in Python, where a regular expression
+costs several times a substring search. It first asks ripgrep which files hold a term
+split by syntax at all (`split_pattern`: at least one non-empty gap); every other file is
+read with the as-written test, at the old cost.
+
 A snippet is cut from the text as written whenever the term is in it as written, exactly
 as before; only a term Markdown split apart is shown from the text without syntax, where
 it is whole and the dashboard can highlight it.
@@ -67,9 +72,20 @@ whitespace, so it cannot straddle them.
 - Deliberate breaks: each of eight prefilter or matcher changes reverted to the literal
   term (sidecar, raw file, PCRE2 line stream, non-PCRE2 line stream, Python line test,
   matcher, Codex line filter, a gap without links) fails the suite.
-- Real-library comparisons against `origin/staging`, dashboard and Agent CLI: see the
-  pull request. Raw output (real session ids) stays in the main checkout's `_private/`.
+- Dashboard, real library, against `origin/staging`: both builds warm in their own
+  process with copied state, queries interleaved (22 queries, two rounds; the machine's
+  load average was 13-40 throughout). No hit lost on any query; three sessions newly
+  found, each snippet showing the phrase whole; one session gained a second snippet for
+  a phrase it already matched. First page median 3.66 s -> 3.56 s; whole-library search
+  paired ratio median 1.04 (quartiles 0.97-1.20).
+- Agent CLI: the first version ran the gap pattern on every line that lacked the term as
+  written. On 1 GB of real lines that cost 3.3 s -> 11 s for a two-word English query and
+  1 s -> 5 s for two Chinese words, and broad CLI queries took up to 31% longer end to
+  end. Per-term patterns with a character precheck brought the line test to 7 s / 1.2 s;
+  the per-file split check sends almost every file through the as-written test (3.3 s /
+  0.9 s, the old cost). End-to-end re-measurement: see the pull request.
+- Raw output (real session ids and text) stays in the main checkout's `_private/`.
 
 ## Commit
 
-Filled in on merge.
+PR #87 (chyang-ken/session-logbook).

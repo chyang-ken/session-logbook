@@ -130,7 +130,8 @@ class SearchShortcutTests(unittest.TestCase):
     def slow_search(self, query, **kwargs):
         """The answer with every shortcut off: no cache entries, every line parsed."""
         with mock.patch.object(cli, "_current_scan_entry", return_value=None), \
-                mock.patch.object(cli, "line_prefilter", return_value=None):
+                mock.patch.object(cli, "line_prefilter", return_value=None), \
+                mock.patch.object(server, "_rg_split_files", return_value=None):
             return self.search(query, **kwargs)
 
     def extracted(self, query, **kwargs):
@@ -287,6 +288,27 @@ class SearchShortcutTests(unittest.TestCase):
         self.assertEqual(snippet["role"], "user")
         self.assertIn(phrase, snippet["text"])
         self.assertIn("**re**factor", self.search("**re**factor")[0]["snippets"][0]["text"])
+
+        # Only a file Markdown split the term in gets the full line test; a file holding
+        # the term only as written is read with the as-written test, as before.
+        delta = "eeeeeeee-5555-4555-8555-eeeeeeeeeeee"
+        plain_file = _write_jsonl(self.alpha.parent / f"{delta}.jsonl",
+                                  _claude_rows(delta, "/Users/alice/alpha-app", "a refactor plan", 22))
+        full_test = {}
+        real = cli.iter_messages
+
+        def spy(p, source, admits=None):
+            full_test[str(p)] = admits is not None and admits('{"text": "**re**factor"}')
+            return real(p, source, admits)
+
+        with mock.patch.object(cli, "iter_messages", side_effect=spy), \
+                mock.patch.object(server, "_rg_split_files", wraps=server._rg_split_files) as scan:
+            hits = self.search("refactor")
+        self.assertEqual(sorted(h["id"] for h in hits), sorted([gamma, delta]))
+        self.assertEqual(hits, self.slow_search("refactor"))
+        self.assertEqual(scan.call_count, 1)
+        self.assertTrue(full_test[str(path)])
+        self.assertFalse(full_test[str(plain_file)])
 
     def test_search_results_match_with_every_shortcut_off(self):
         for query, kwargs in (("ledger rollback", {}),
