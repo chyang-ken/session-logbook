@@ -83,7 +83,13 @@ whitespace, so it cannot straddle them.
   1 s -> 5 s for two Chinese words, and broad CLI queries took up to 31% longer end to
   end. Per-term patterns with a character precheck brought the line test to 7 s / 1.2 s;
   the per-file split check sends almost every file through the as-written test (3.3 s /
-  0.9 s, the old cost). End-to-end re-measurement: see the pull request.
+  0.9 s, the old cost). Re-measured end to end, interleaved with `origin/staging`:
+  the four slowest queries took 195 -> 196 s, 266 -> 275 s, 302 -> 242 s and
+  246 -> 254 s, with no hit lost.
+- ripgrep before 14.1.1 can miss lines that a regex with inner literals should match
+  (BurntSushi/ripgrep#2884). CI's distribution ripgrep (14.1.0) missed `b**al` for the
+  split pattern of `bal`. Below 14.1.1, search therefore keeps the literal patterns it
+  used before (`server._rg_gap_ok`), and CI installs 14.1.1 from the ripgrep release.
 - Raw output (real session ids and text) stays in the main checkout's `_private/`.
 
 ## Commit
