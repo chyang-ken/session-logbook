@@ -272,6 +272,8 @@ class SearchShortcutTests(unittest.TestCase):
     def test_markdown_split_terms_are_found_by_every_path(self):
         # The CLI reads raw files with its own file and line prefilters; a term Markdown
         # split apart must pass both, and the snippet shows it whole.
+        if not server._rg_gap_ok(server._find_ripgrep()):
+            self.skipTest("ripgrep 14.1.1 or newer is needed for the gap patterns")
         phrase = "\u4fee\u590d\u6027\u80fd"  # "fix performance" in Chinese
         gamma = "dddddddd-4444-4444-8444-dddddddddddd"
         path = _write_jsonl(self.alpha.parent / f"{gamma}.jsonl",

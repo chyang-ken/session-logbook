@@ -24,7 +24,7 @@ from pathlib import Path
 from unittest import mock
 
 import server
-from sources import antigravity, codex, codex_history, devin, kimi, pi, search_text
+from sources import antigravity, codex, codex_history, devin, kimi, markdown_plain, pi, search_text
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -573,8 +573,13 @@ class SearchContractTests(unittest.TestCase):
         ("devinmd", [DEVIN], "Devin"),
     ]
 
-    def test_markdown_syntax_is_ignored(self):
+    def setUp_markdown(self):
+        if not server._rg_gap_ok(server._find_ripgrep()):
+            self.skipTest("ripgrep 14.1.1 or newer is needed for the gap patterns")
         self.write_markdown()
+
+    def test_markdown_syntax_is_ignored(self):
+        self.setUp_markdown()
         for query, expected, why in self.MARKDOWN_CASES:
             with self.subTest(query=query, why=why):
                 self.assertEqual(self.ids(query), expected)
@@ -582,7 +587,7 @@ class SearchContractTests(unittest.TestCase):
     def test_markdown_split_snippet_shows_the_whole_term(self):
         # A snippet is the text as written whenever the term is in it as written; only a
         # term Markdown split apart is shown without the syntax, so the page can mark it.
-        self.write_markdown()
+        self.setUp_markdown()
         phrase = self.FIX + self.PERF + self.ISSUE
         hit = self.search(phrase)[0]["snippets"]
         self.assertEqual([s["text"] for s in hit], [phrase])
@@ -596,7 +601,7 @@ class SearchContractTests(unittest.TestCase):
                 self.assertIn(query, snippet.lower())
 
     def test_markdown_queries_without_pcre2_or_ripgrep(self):
-        self.write_markdown()
+        self.setUp_markdown()
         queries = [q for q, _, _ in self.MARKDOWN_CASES]
         expected = {q: self.ids(q) for q in queries}
         rg = server._find_ripgrep()
@@ -611,13 +616,50 @@ class SearchContractTests(unittest.TestCase):
     def test_markdown_queries_through_unbuilt_sidecars(self):
         # Before a sidecar exists (or while it is too large to refresh) the raw file is the
         # prefilter; it must admit a term that Markdown split apart just the same.
-        self.write_markdown()
+        self.setUp_markdown()
         expected = {q: self.ids(q) for q, _, _ in self.MARKDOWN_CASES}
         shutil.rmtree(self.root / "search-text")
         search_text._fresh.clear()
         with mock.patch.object(server, "SEARCH_TEXT_INLINE_BYTES", 0):
             for query, ids in expected.items():
                 self.assertEqual([r["id"] for r in server.search_sessions(query)], ids, query)
+
+    def test_an_old_ripgrep_keeps_the_literal_search(self):
+        # ripgrep before 14.1.1 can miss matches of the gap patterns; such a ripgrep gets
+        # exactly the literal patterns search used before, so it is never worse than before.
+        rg = server._find_ripgrep()
+        expected = {q: self.ids(q) for q in ("widget", "deploy the widget", "<gate>", "R&D",
+                                            '"quoted"', "sessionid", "parentuuid")}
+        commands = []
+        real_run, real_popen = server.subprocess.run, server.subprocess.Popen
+
+        def run(cmd, *args, **kwargs):
+            commands.append(cmd)
+            return real_run(cmd, *args, **kwargs)
+
+        def popen(cmd, *args, **kwargs):
+            commands.append(cmd)
+            return real_popen(cmd, *args, **kwargs)
+
+        with mock.patch.dict(server._RG_GAP_OK, {rg: False}), \
+                mock.patch.object(server.subprocess, "run", side_effect=run), \
+                mock.patch.object(server.subprocess, "Popen", side_effect=popen), \
+                mock.patch.object(search_text.subprocess, "run", side_effect=run):
+            for query, ids in expected.items():
+                self.assertEqual([r["id"] for r in server.search_sessions(query)], ids, query)
+            self.assertIsNone(server._rg_split_files(["widget"], [self.claude_a_path()]))
+        gap = markdown_plain.GAP[:12]
+        self.assertTrue(commands)
+        self.assertFalse([cmd for cmd in commands if any(gap in arg for arg in cmd)])
+
+    def test_ripgrep_version_gate(self):
+        for output, ok in ((b"ripgrep 14.1.0\n", False), (b"ripgrep 14.1.1\n", True),
+                           (b"ripgrep 15.1.0 (rev abc)\n", True), (b"something else", False)):
+            with self.subTest(output=output), mock.patch.dict(server._RG_GAP_OK, {}, clear=True), \
+                    mock.patch.object(server.subprocess, "run",
+                                      return_value=mock.Mock(stdout=output, returncode=0)), \
+                    mock.patch("sys.stderr"):
+                self.assertEqual(server._rg_gap_ok("/usr/bin/rg"), ok)
 
     # ---------- search-text sidecars ----------
     def claude_a_path(self):

@@ -334,13 +334,16 @@ def _update(source, kind, sidecar, st, stamp, held, budget):
 
 # ---------- the prefilter ----------
 
-def _rg_files(rg_executable, term, files, chunk_bytes):
+def _rg_files(rg_executable, term, files, chunk_bytes, gaps=True):
     """Files (as given) holding `term`, as written or split by Markdown syntax.
 
     A sidecar holds message text as written, so markdown_plain.pattern finds there every
-    message whose text without Markdown syntax holds the term. None when ripgrep fails.
+    message whose text without Markdown syntax holds the term. gaps=False searches for
+    the term as written only (a ripgrep too old for the pattern; see
+    server.RIPGREP_GAP_MIN_VERSION). None when ripgrep fails.
     """
-    fixed = [rg_executable, "-l", "-a", "--no-messages", "-e", markdown_plain.pattern(term), "--"]
+    fixed = ([rg_executable, "-l", "-a", "--no-messages", "-e", markdown_plain.pattern(term), "--"]
+             if gaps else [rg_executable, "-l", "-F", "-a", "--no-messages", "-e", term, "--"])
     fixed_bytes = sum(len(os.fsencode(arg)) + 1 for arg in fixed)
     hits, batch, batch_bytes = set(), [], fixed_bytes
     batches = []
@@ -367,7 +370,7 @@ def _rg_files(rg_executable, term, files, chunk_bytes):
     return hits
 
 
-def prefilter(terms, items, store, rg_executable, budget, chunk_bytes):
+def prefilter(terms, items, store, rg_executable, budget, chunk_bytes, gaps=True):
     """Prefilter (source, kind) items through their sidecars.
 
     Return (sources whose sidecar holds every term, unindexed sources), or None when the
@@ -403,7 +406,7 @@ def prefilter(terms, items, store, rg_executable, budget, chunk_bytes):
     for term in terms:
         if not candidate:
             break
-        hits = _rg_files(rg_executable, term, candidate, chunk_bytes)
+        hits = _rg_files(rg_executable, term, candidate, chunk_bytes, gaps)
         if hits is None:
             _fresh.clear()  # a sidecar may have been removed under us; look again next time
             return None

@@ -3112,8 +3112,14 @@ def _rg_prefilter(terms, paths):
         # -i is case-insensitive, aligned with _search_session's lower()+substring
         # semantics. The pattern also admits the term split by Markdown syntax, in every
         # raw spelling of its characters (markdown_plain.raw_pattern).
-        fixed = [rg_executable, "-l", "-i", "--no-messages",
-                 "-e", markdown_plain.raw_pattern(term), "--"]
+        if _rg_gap_ok(rg_executable):
+            fixed = [rg_executable, "-l", "-i", "--no-messages",
+                     "-e", markdown_plain.raw_pattern(term), "--"]
+        else:
+            fixed = [rg_executable, "-l", "-i", "-F", "--no-messages"]
+            for form in _raw_forms(term):
+                fixed += ["-e", form]
+            fixed.append("--")
         fixed_bytes = sum(len(os.fsencode(arg)) + 1 for arg in fixed)
         batches = []
         batch = []
@@ -3168,7 +3174,7 @@ def _rg_split_files(terms, paths):
     pattern - means every file keeps the full test.
     """
     rg_executable = _find_ripgrep()
-    if not rg_executable:
+    if not rg_executable or not _rg_gap_ok(rg_executable):
         return None
     path_strs = [str(p) for p in paths]
     found = set()
@@ -3262,7 +3268,8 @@ def _text_index(terms, paths):
         return None
     items = _search_text_items(paths)
     indexed = search_text.prefilter(terms, items, store, rg_executable,
-                                    SEARCH_TEXT_INLINE_BYTES, RIPGREP_ARG_CHUNK_BYTES)
+                                    SEARCH_TEXT_INLINE_BYTES, RIPGREP_ARG_CHUNK_BYTES,
+                                    gaps=_rg_gap_ok(rg_executable))
     if indexed is None:
         _warn_search_fallback("search-text sidecars unusable for this query")
         return None
@@ -3302,6 +3309,33 @@ def build_search_text(paths=None):
 
 
 _RG_PCRE2 = {}
+_RG_GAP_OK = {}
+# ripgrep before 14.1.1 can miss lines a regex with inner literals should match (BurntSushi/
+# ripgrep#2884, a grep-regex optimization): exactly the shape of markdown_plain's gap
+# patterns. With such a ripgrep, search keeps the literal patterns it used before Markdown
+# syntax was ignored, so it is never worse than before; a term Markdown split apart is then
+# found only where ripgrep is not used.
+RIPGREP_GAP_MIN_VERSION = (14, 1, 1)
+
+
+def _rg_gap_ok(rg_executable):
+    """Whether this ripgrep can run markdown_plain's gap patterns without missing lines."""
+    if rg_executable not in _RG_GAP_OK:
+        version = None
+        try:
+            r = subprocess.run([rg_executable, "--version"], capture_output=True, timeout=5)
+            m = re.match(rb"ripgrep (\d+)\.(\d+)\.(\d+)", r.stdout)
+            if m:
+                version = tuple(int(x) for x in m.groups())
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        ok = version is not None and version >= RIPGREP_GAP_MIN_VERSION
+        if not ok:
+            print(f"[warn] full-text search: ripgrep {version or 'of unknown version'} is older "
+                  f"than {'.'.join(map(str, RIPGREP_GAP_MIN_VERSION))}; words split by Markdown "
+                  "syntax are found only where ripgrep is not used", file=sys.stderr)
+        _RG_GAP_OK[rg_executable] = ok
+    return _RG_GAP_OK[rg_executable]
 
 
 def _rg_has_pcre2(rg_executable):
@@ -3331,16 +3365,24 @@ def _rg_matching_lines(terms, paths, long_line_paths=()):
         raise RuntimeError("ripgrep executable not found")
     fixed = [rg_executable, "--no-messages", "-a", "-i", "-n", "-b", "-H", "--null",
              "--no-heading", "--color", "never"]
+    gaps = _rg_gap_ok(rg_executable)
     if _rg_has_pcre2(rg_executable):
         # Skip occurrences inside JSON keys ("timestamp", "sessionId", ...), which appear
         # on nearly every line. Inside a JSON string a quote is always escaped, so a term
         # followed by identifier characters and '":' can only be (part of) a key.
         fixed.append("-P")
         for term in terms:
-            fixed += ["-e", markdown_plain.raw_pattern(term) + '(?![A-Za-z0-9_]*":)']
-    else:
+            for regex in ([markdown_plain.raw_pattern(term)] if gaps
+                          else [re.escape(form) for form in _raw_forms(term)]):
+                fixed += ["-e", regex + '(?![A-Za-z0-9_]*":)']
+    elif gaps:
         for term in terms:
             fixed += ["-e", markdown_plain.raw_pattern(term)]
+    else:
+        fixed.append("-F")
+        for term in terms:
+            for form in _raw_forms(term):
+                fixed += ["-e", form]
     long_line_paths = set(long_line_paths)
     short = [*fixed, "--max-columns", str(SEARCH_LONG_LINE_BYTES), "--"]
     fixed.append("--")

@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from sources import markdown_plain
 from sources.markdown_plain import Text, pattern, plain, raw_pattern
@@ -164,7 +165,16 @@ class PatternSupersetTests(unittest.TestCase):
         self.assertFalse(admits('{"text": "unrelated", "parent_uuid": "x"}'))
 
 
-@unittest.skipUnless(shutil.which("rg"), "ripgrep is not installed")
+def _rg_usable():
+    rg = shutil.which("rg")
+    if not rg:
+        return False
+    import server
+    with mock.patch("sys.stderr"):
+        return server._rg_gap_ok(rg)
+
+
+@unittest.skipUnless(_rg_usable(), "ripgrep 14.1.1 or newer is not installed")
 class RipgrepEngineTests(unittest.TestCase):
     """The same pattern must compile and match in ripgrep's default engine and PCRE2."""
 
