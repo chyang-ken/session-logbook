@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import sqlite3
 import threading
+import time
 
 from sources import history_index
 from sources.claude_text import anchored_user_text, normalize_record, project_relay_text
@@ -87,6 +88,32 @@ def _save(path, value):
         pass  # Source reads work even when the optional cache is unavailable.
 
 
+# The index stores one JSON value per transcript, so recording a single appended line rewrites
+# the whole value: about 23 MB for an 80,000-line transcript, roughly 80 MB of disk traffic with
+# SQLite's rollback journal, every time a live Session that someone is reading grows. A large
+# value is therefore written at most once per SAVE_INTERVAL per transcript. Nothing is lost by
+# waiting: the value in memory stays current for this process, and a reader that finds an older
+# saved value (another process, or after a restart) extends it from the saved end, verified by
+# the prefix digest, as it always has.
+SAVE_INTERVAL = 60.0
+SAVE_ALWAYS_ROWS = 2000
+_LAST_SAVED = {}  # str(path) -> monotonic time of the last write
+save_stats = {'written': 0, 'deferred': 0}
+
+
+def _save_soon(path, value):
+    key = str(path)
+    now = time.monotonic()
+    last = _LAST_SAVED.get(key)
+    if (last is not None and len(value['rows']) > SAVE_ALWAYS_ROWS
+            and now - last < SAVE_INTERVAL):
+        save_stats['deferred'] += 1
+        return
+    _LAST_SAVED[key] = now
+    save_stats['written'] += 1
+    _save(path, value)
+
+
 def summary(path):
     path = Path(path).resolve()
     signature = history_index.signature(path)
@@ -151,7 +178,7 @@ def summary(path):
     if history_index.signature(path) != signature:
         raise ValueError('Claude source changed during indexing; retry the read')
     _MEMORY[str(path)] = value
-    _save(path, value)
+    _save_soon(path, value)
     return value
 
 
