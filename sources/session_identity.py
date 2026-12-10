@@ -75,6 +75,37 @@ def _single_record_fields(record_id):
     }
 
 
+# Every card field that conversation_identity, its branch annotation and the server's
+# compaction links read. Conversation identity is a function of these fields and of the
+# Desktop descriptors alone, so a memo keyed on them is exact; nothing else on a card (its
+# size, times, previews) changes the answer. A new field read in those functions belongs
+# here: tests/test_identity_memo.py records the fields actually read and fails otherwise.
+IDENTITY_FIELDS = ('id', 'source', 'jsonl_path', 'project_path', 'head_session_id',
+                   'copied_from_record_id', 'compaction_parent_uuids', 'pi_parent_path',
+                   'codex_fork')
+
+
+def _frozen(value):
+    if isinstance(value, (list, tuple)):
+        return tuple(_frozen(v) for v in value)
+    if isinstance(value, dict):
+        return tuple(sorted((k, _frozen(v)) for k, v in value.items()))
+    return value
+
+
+def identity_key(items):
+    """A comparable digest of everything conversation identity reads from `items`.
+
+    Order-free: identity does not depend on the order of the records (every conflict is
+    settled before any link is followed), and the list order changes whenever a Session
+    receives a message, which would otherwise defeat any memo keyed on this.
+    """
+    rows = [tuple(value if value is None or value.__class__ is str else _frozen(value)
+                  for value in map(item.get, IDENTITY_FIELDS)) for item in items]
+    rows.sort(key=lambda row: (row[0] is None, str(row[0])))
+    return tuple(rows)
+
+
 def conversation_identity(items, memberships=(), compaction_links=()):
     """Stamp conversation_id / conversation_current_id / conversation_records on copies.
 
