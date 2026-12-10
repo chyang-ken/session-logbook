@@ -4,7 +4,6 @@ import argparse
 import contextlib
 import json
 import hashlib
-import html
 import sqlite3
 import os
 import re
@@ -35,6 +34,7 @@ from sources import codex as codex_source
 from sources import devin as devin_source
 
 from sources import kimi as kimi_source
+from sources import markdown_plain
 from sources import pi as pi_source
 from sources import handoff, redact
 from sources import scan_cache, search_text
@@ -2828,13 +2828,14 @@ def _search_codex_history(path, terms, metadata=None, messages=None):
     if messages is None:
         messages = codex_history.iter_messages(path)
     for source_path, line, role, text in messages:
-        hits = [term for term in terms if term in text.lower()]
+        hay = markdown_plain.Text(text)
+        hits = [term for term in terms if hay.has(term)]
         found.update(hits)
         if hits and len(snippets) < SEARCH_MAX_SNIPPETS:
             term = hits[0]
-            at = text.lower().find(term)
-            start, end = max(0, at - SEARCH_SNIPPET_CONTEXT), min(len(text), at + len(term) + SEARCH_SNIPPET_CONTEXT)
-            snippets.append({'text': ('…' if start else '') + re.sub(r'\s+', ' ', text[start:end]).strip() + ('…' if end < len(text) else ''),
+            shown, at = hay.find(term)
+            snippets.append({'text': markdown_plain.snippet(shown, at, len(term), SEARCH_SNIPPET_CONTEXT,
+                                                            SEARCH_SNIPPET_CONTEXT),
                 'role': 'you' if role == 'user' else '', 'term': term,
                 'source_path': source_path, 'line': line})
     if any(term in sid.lower() for term in terms):
@@ -2916,15 +2917,13 @@ def _search_session(jsonl_path: Path, terms: list[str], session_meta: dict = Non
     if len(term_found) == len(terms):
         return snippets
 
-    # Cheap line-level prefilter: substring-match the raw line first and skip expensive
-    # json.loads for lines that cannot match. Body text is contained in the raw line, so if
-    # the raw line lacks a term, the body cannot contain it either. This is only safe when
-    # terms do not contain JSON-escaped characters; rare queries containing those characters
-    # disable the prefilter and parse every line for correctness. This helps common high-
-    # frequency terms that rg cannot narrow at file level but most lines still do not contain.
+    # Cheap line-level prefilter: test the raw line first and skip expensive json.loads
+    # for lines that cannot match. Body text is contained in the raw line, so if the raw
+    # line cannot hold a term (as written, or split by Markdown syntax - see
+    # markdown_plain), the body cannot contain it either. Queries holding a character JSON
+    # escapes parse every line instead. This helps common high-frequency terms that rg
+    # cannot narrow at file level but most lines still do not contain.
     prefilter_safe = not any(c in t for t in terms for c in '"\\\n\r\t')
-
-    raw_forms = {form.lower() for term in terms for form in _raw_forms(term)}
 
     # An Antigravity rewind abandons earlier rows inside the same file. Search the live
     # history only, in line with the reader and with the other branching sources.
@@ -2951,7 +2950,8 @@ def _search_session(jsonl_path: Path, terms: list[str], session_meta: dict = Non
                 f = lines if lines is not None else enumerate(stack.enter_context(
                     open(jsonl_path, "r", encoding="utf-8", errors="replace")), 1)
                 records = _matching_search_records(
-                    f, skip_lines, raw_forms if prefilter_safe and lines is None else ())
+                    f, skip_lines,
+                    markdown_plain.line_test(terms) if prefilter_safe and lines is None else None)
 
             for d in records:
                 t = d.get("type")
@@ -2972,26 +2972,23 @@ def _search_session(jsonl_path: Path, terms: list[str], session_meta: dict = Non
                 if not text:
                     continue
 
-                text_lower = text.lower()
+                hay = markdown_plain.Text(text)
                 for term in terms:
-                    if term in text_lower:
+                    if hay.has(term):
                         term_found.add(term)
 
                 # Find the match position and extract a snippet
                 if len(snippets) < SEARCH_MAX_SNIPPETS:
                     for term in terms:
-                        idx = text_lower.find(term)
-                        if idx >= 0:
-                            start = max(0, idx - SEARCH_SNIPPET_CONTEXT)
-                            end = min(len(text), idx + len(term) + SEARCH_SNIPPET_CONTEXT)
-                            snippet = text[start:end].strip()
-                            snippet = re.sub(r"\s+", " ", snippet)
-                            prefix = "…" if start > 0 else ""
-                            suffix = "…" if end < len(text) else ""
+                        hit = hay.find(term)
+                        if hit is not None:
+                            shown, idx = hit
                             role = ("peer" if claude_events.project_relay_event(d) is not None
                                     else "you" if t == "user" else "")
                             candidate = {
-                                "text": prefix + snippet + suffix,
+                                "text": markdown_plain.snippet(shown, idx, len(term),
+                                                               SEARCH_SNIPPET_CONTEXT,
+                                                               SEARCH_SNIPPET_CONTEXT),
                                 "role": role,
                                 "term": term,
                             }
@@ -3030,29 +3027,26 @@ def _search_session(jsonl_path: Path, terms: list[str], session_meta: dict = Non
     return snippets
 
 
-def _matching_search_records(lines, skip_lines, raw_forms):
+def _matching_search_records(lines, skip_lines, admits):
     for number, line in lines:
         if number in skip_lines:
             continue
-        if raw_forms:
-            line_lower = line.lower()
-            if not any(form in line_lower for form in raw_forms):
-                continue
+        if admits is not None and not admits(line):
+            continue
         try:
             yield normalize_record(json.loads(line))
         except Exception:
             continue
 
 
-def _snippet_around(text, term):
+def _snippet_around(hay, term):
     """The SEARCH_SNIPPET_CONTEXT window around a term, with ellipses where it was cut."""
-    idx = text.lower().find(term)
-    if idx < 0:
+    hit = hay.find(term)
+    if hit is None:
         return None
-    start = max(0, idx - SEARCH_SNIPPET_CONTEXT)
-    end = min(len(text), idx + len(term) + SEARCH_SNIPPET_CONTEXT)
-    body = re.sub(r"\s+", " ", text[start:end].strip())
-    return ("…" if start > 0 else "") + body + ("…" if end < len(text) else "")
+    shown, idx = hit
+    return markdown_plain.snippet(shown, idx, len(term), SEARCH_SNIPPET_CONTEXT,
+                                  SEARCH_SNIPPET_CONTEXT)
 
 
 def _record_queued_hit(queued, terms, term_found, queued_hits):
@@ -3062,12 +3056,11 @@ def _record_queued_hit(queued, terms, term_found, queued_hits):
     the same words, so the session matches on the same terms whichever record is shown.
     The snippet itself waits, because only the end of the file settles which record that is.
     """
-    text = project_wake_words(queued).strip()
-    lowered = text.lower()
+    hay = markdown_plain.Text(project_wake_words(queued).strip())
     for term in terms:
-        if term in lowered:
+        if hay.has(term):
             term_found.add(term)
-            body = _snippet_around(text, term)
+            body = _snippet_around(hay, term)
             if body is not None:
                 queued_hits.setdefault(queued, []).append({
                     "text": body, "role": claude_events.QUEUED_INPUT_ROLE, "term": term})
@@ -3075,17 +3068,12 @@ def _record_queued_hit(queued, terms, term_found, queued_hits):
 
 
 def _raw_forms(term):
-    """Return the forms a term can take in raw JSONL bytes.
+    """Return the forms a term can take in raw JSONL bytes (markdown_plain.raw_forms).
 
     Project envelopes HTML-escape message bodies before JSON escapes the record.
     Match both encodings in prefilters; the decoded body still decides the final hit.
     """
-    forms = []
-    for text in (term, html.escape(term, quote=False), html.escape(term, quote=True)):
-        for value in (text, json.dumps(text, ensure_ascii=False)[1:-1]):
-            if value not in forms:
-                forms.append(value)
-    return forms
+    return markdown_plain.raw_forms(term)
 
 
 def _rg_prefilter(terms, paths):
@@ -3121,11 +3109,11 @@ def _rg_prefilter(terms, paths):
         return set()
     candidate = None  # None = unconstrained so far; intersect per term to implement AND
     for term in terms:
-        # -i is case-insensitive and -F is literal matching, aligned with _search_session lower()+substring semantics
-        fixed = [rg_executable, "-l", "-i", "-F", "--no-messages"]
-        for form in _raw_forms(term):
-            fixed += ["-e", form]
-        fixed.append("--")
+        # -i is case-insensitive, aligned with _search_session's lower()+substring
+        # semantics. The pattern also admits the term split by Markdown syntax, in every
+        # raw spelling of its characters (markdown_plain.raw_pattern).
+        fixed = [rg_executable, "-l", "-i", "--no-messages",
+                 "-e", markdown_plain.raw_pattern(term), "--"]
         fixed_bytes = sum(len(os.fsencode(arg)) + 1 for arg in fixed)
         batches = []
         batch = []
@@ -3287,9 +3275,9 @@ def _rg_matching_lines(terms, paths, long_line_paths=()):
     """Yield (path, line_number, byte_offset, raw_line) for lines containing any term.
 
     Lines of one file arrive together and in file order; ripgrep prints each file's
-    matches as one block. Matching is case-insensitive and literal, like the file-level
-    prefilter. Raises RuntimeError when ripgrep is unavailable or fails, so the caller
-    can fall back to reading whole files.
+    matches as one block. Matching is case-insensitive and admits a term split by
+    Markdown syntax, like the file-level prefilter. Raises RuntimeError when ripgrep is
+    unavailable or fails, so the caller can fall back to reading whole files.
 
     For a path in `long_line_paths`, a line longer than SEARCH_LONG_LINE_BYTES is not
     sent through the pipe: raw_line is None and the caller reads it from byte_offset if
@@ -3306,13 +3294,10 @@ def _rg_matching_lines(terms, paths, long_line_paths=()):
         # followed by identifier characters and '":' can only be (part of) a key.
         fixed.append("-P")
         for term in terms:
-            for form in _raw_forms(term):
-                fixed += ["-e", re.escape(form) + '(?![A-Za-z0-9_]*":)']
+            fixed += ["-e", markdown_plain.raw_pattern(term) + '(?![A-Za-z0-9_]*":)']
     else:
-        fixed.append("-F")
         for term in terms:
-            for form in _raw_forms(term):
-                fixed += ["-e", form]
+            fixed += ["-e", markdown_plain.raw_pattern(term)]
     long_line_paths = set(long_line_paths)
     short = [*fixed, "--max-columns", str(SEARCH_LONG_LINE_BYTES), "--"]
     fixed.append("--")
@@ -3452,7 +3437,7 @@ def _search_by_matching_lines(terms, entries, chains):
                 if offset + len(raw) + 1 > sizes[path]:
                     continue
                 message = _codex_message(raw)
-                if message and any(term in message[1].lower() for term in terms):
+                if message and any(markdown_plain.Text(message[1]).has(term) for term in terms):
                     codex_hits.setdefault(path, []).append((number, *message))
 
     if failure:

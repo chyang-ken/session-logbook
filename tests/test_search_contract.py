@@ -490,6 +490,135 @@ class SearchContractTests(unittest.TestCase):
         self.assertEqual(handed[1], sorted(found) if len(found) > 1 else list(found))
         self.assertEqual(self.ids("unsentqueueonly widget"), [CLAUDE_A])
 
+    # ---------- Markdown syntax is ignored ----------
+    # "Fix **performance** now" is found by "fixperformance"-style terms only when the words
+    # touch; CJK has no spaces, so a phrase emphasised mid-sentence is the common case.
+    FIX = "\u4fee\u590d"            # fix
+    PERF = "\u6027\u80fd"           # performance
+    ISSUE = "\u95ee\u9898"          # issue
+    SEE = "\u53c2\u89c1"            # see
+    DOC = "\u6587\u6863"            # document
+    SECTION = "\u7b2c\u4e09\u8282"  # section three
+    RUN = "\u8fd0\u884c"            # run
+    COMMAND = "\u547d\u4ee4"        # command
+
+    def rewrite(self, path, old, new):
+        text = path.read_text(encoding="utf-8")
+        self.assertIn(old, text, path)
+        path.write_text(text.replace(old, new), encoding="utf-8")
+
+    def write_markdown(self):
+        """Put Markdown-styled words into one message of every source."""
+        with self.claude_a_path().open("a", encoding="utf-8") as f:
+            for row in (
+                claude_user(self.FIX + "**" + self.PERF + "**" + self.ISSUE,
+                            "2026-01-01T00:03:01Z"),
+                claude_assistant([{"type": "text", "text":
+                    self.SEE + "[" + self.DOC + "](https://example.com/guide_v2)"
+                    + self.SECTION + ", then " + self.RUN + "`make check`" + self.COMMAND
+                    + ". Use the **re**factor plan and call `get`Config; "
+                    "~~old~~lane, ![dia](https://example.com/d.png)gram, snake_case_name."}],
+                    "2026-01-01T00:03:02Z"),
+                {"type": "user", "timestamp": "2026-01-01T00:03:03Z", "message": {
+                    "role": "user", "content": [{"type": "tool_result", "tool_use_id": "t9",
+                                                 "content": "tool**md**only output"}]}},
+                {"type": "queue-operation", "operation": "enqueue",
+                 "content": "queued **qmd**word"},
+            ):
+                f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        day = self.root / "codex" / "2026" / "01" / "02"
+        self.rewrite(day / f"rollout-2026-01-02T00-00-00-{CODEX_PLAIN}.jsonl",
+                     "Codex plain request", "Codex plain **co**dex`md` request")
+        self.rewrite(day / f"rollout-2026-01-02T02-00-00-{CODEX_PAGED}.jsonl",
+                     "Continued page request", "Continued page **paged**md request")
+        self.rewrite(next((self.root / "kimi").rglob("session_aaaaaaaa-*/agents/main/wire.jsonl")),
+                     "It is a small web dashboard.", "It is a small web **kimi**md dashboard.")
+        self.rewrite(antigravity.AG_BRAIN / AG_B / ".system_generated" / "logs" / "transcript.jsonl",
+                     "hello world", "hello **ag**md world")
+        self.rewrite(antigravity.AG_BRAIN / AG_REWOUND / ".system_generated" / "logs"
+                     / "transcript_full.jsonl", "companionneedle", "companion**md**needle")
+        self.rewrite(next((self.root / "pi").rglob("*.jsonl")),
+                     "Reading the orchard file", "Reading the **pi**md orchard file")
+        with closing(sqlite3.connect(devin.database_path())) as conn:
+            conn.execute("UPDATE message_nodes SET chat_message = replace(chat_message, "
+                         "'Audit complete', 'Audit **devin**md complete') WHERE row_id = 2")
+            conn.commit()
+        server.scan_sessions()
+
+    MARKDOWN_CASES = [
+        # (query, expected ids, why)
+        (FIX + PERF + ISSUE, [CLAUDE_A], "CJK phrase split by bold"),
+        (FIX + PERF, [CLAUDE_A], "CJK prefix of a bold-split phrase"),
+        (PERF + ISSUE, [CLAUDE_A], "CJK suffix of a bold-split phrase"),
+        (DOC + SECTION, [CLAUDE_A], "link text runs into the following words"),
+        (SEE + DOC, [CLAUDE_A], "link text runs on from the preceding words"),
+        (RUN + "make", [CLAUDE_A], "inline code runs into CJK text"),
+        ("check" + COMMAND, [CLAUDE_A], "inline code runs out into CJK text"),
+        ("refactor", [CLAUDE_A], "English word split by bold"),
+        ("getconfig", [CLAUDE_A], "English word split by inline code"),
+        ("oldlane", [CLAUDE_A], "strikethrough"),
+        ("diagram", [CLAUDE_A], "image alt text runs into a word"),
+        ("guide_v2", [CLAUDE_A], "a link target is still found as written"),
+        ("snake_case_name", [CLAUDE_A], "underscores in a query still match as written"),
+        ("**re**factor", [CLAUDE_A], "Markdown in a query still matches as written"),
+        ("toolmdonly", [], "tool output stays unsearchable"),
+        ("queuedqmdword", [], "a space is still a word break"),
+        ("qmdword", [CLAUDE_A], "queued text"),
+        ("codexmd", [CODEX_PLAIN], "Codex"),
+        ("pagedmd", [CODEX_PAGED], "Codex continued page"),
+        ("kimimd", [KIMI_A], "Kimi"),
+        ("agmd", [AG_B], "Antigravity"),
+        ("companionmdneedle", [AG_REWOUND], "Antigravity companion log"),
+        ("pimd", [PI], "Pi"),
+        ("devinmd", [DEVIN], "Devin"),
+    ]
+
+    def test_markdown_syntax_is_ignored(self):
+        self.write_markdown()
+        for query, expected, why in self.MARKDOWN_CASES:
+            with self.subTest(query=query, why=why):
+                self.assertEqual(self.ids(query), expected)
+
+    def test_markdown_split_snippet_shows_the_whole_term(self):
+        # A snippet is the text as written whenever the term is in it as written; only a
+        # term Markdown split apart is shown without the syntax, so the page can mark it.
+        self.write_markdown()
+        phrase = self.FIX + self.PERF + self.ISSUE
+        hit = self.search(phrase)[0]["snippets"]
+        self.assertEqual([s["text"] for s in hit], [phrase])
+        self.assertEqual(hit[0]["role"], "you")
+        written = self.search("snake_case_name")[0]["snippets"][0]["text"]
+        self.assertIn("~~old~~lane", written)
+        self.assertEqual(self.search("qmdword")[0]["snippets"][0]["text"], "queued qmdword")
+        for query in ("codexmd", "pagedmd", "kimimd", "agmd", "pimd", "devinmd"):
+            with self.subTest(query=query):
+                snippet = self.search(query)[0]["snippets"][0]["text"]
+                self.assertIn(query, snippet.lower())
+
+    def test_markdown_queries_without_pcre2_or_ripgrep(self):
+        self.write_markdown()
+        queries = [q for q, _, _ in self.MARKDOWN_CASES]
+        expected = {q: self.ids(q) for q in queries}
+        rg = server._find_ripgrep()
+        with mock.patch.dict(server._RG_PCRE2, {rg: False}):
+            for query in queries:
+                self.assertEqual(self.ids(query), expected[query], query)
+        with mock.patch.object(server, "_find_ripgrep", return_value=None):
+            for query in queries:
+                self.assertEqual([r["id"] for r in server.search_sessions(query)],
+                                 expected[query], query)
+
+    def test_markdown_queries_through_unbuilt_sidecars(self):
+        # Before a sidecar exists (or while it is too large to refresh) the raw file is the
+        # prefilter; it must admit a term that Markdown split apart just the same.
+        self.write_markdown()
+        expected = {q: self.ids(q) for q, _, _ in self.MARKDOWN_CASES}
+        shutil.rmtree(self.root / "search-text")
+        search_text._fresh.clear()
+        with mock.patch.object(server, "SEARCH_TEXT_INLINE_BYTES", 0):
+            for query, ids in expected.items():
+                self.assertEqual([r["id"] for r in server.search_sessions(query)], ids, query)
+
     # ---------- search-text sidecars ----------
     def claude_a_path(self):
         return self.root / "claude" / "-Users-alice-my-app" / f"{CLAUDE_A}.jsonl"

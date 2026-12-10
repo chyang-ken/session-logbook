@@ -268,6 +268,26 @@ class SearchShortcutTests(unittest.TestCase):
                     offenders.append((hex(code), hex(ord(produced))))
         self.assertEqual(offenders, [])
 
+    def test_markdown_split_terms_are_found_by_every_path(self):
+        # The CLI reads raw files with its own file and line prefilters; a term Markdown
+        # split apart must pass both, and the snippet shows it whole.
+        phrase = "\u4fee\u590d\u6027\u80fd"  # "fix performance" in Chinese
+        gamma = "dddddddd-4444-4444-8444-dddddddddddd"
+        path = _write_jsonl(self.alpha.parent / f"{gamma}.jsonl",
+                            _claude_rows(gamma, "/Users/alice/alpha-app",
+                                         "\u4fee\u590d**\u6027\u80fd** and the **re**factor", 21))
+        admits = cli.line_prefilter([phrase])
+        self.assertTrue(admits(path.read_text(encoding="utf-8").splitlines()[0]))
+        for query in (phrase, "refactor", "**re**factor"):
+            with self.subTest(query=query):
+                hits = self.search(query)
+                self.assertEqual([h["id"] for h in hits], [gamma])
+                self.assertEqual(hits, self.slow_search(query))
+        snippet = self.search(phrase)[0]["snippets"][0]
+        self.assertEqual(snippet["role"], "user")
+        self.assertIn(phrase, snippet["text"])
+        self.assertIn("**re**factor", self.search("**re**factor")[0]["snippets"][0]["text"])
+
     def test_search_results_match_with_every_shortcut_off(self):
         for query, kwargs in (("ledger rollback", {}),
                               ("rollback", {"role": "user"}),

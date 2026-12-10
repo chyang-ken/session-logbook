@@ -14,6 +14,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import server  # noqa: E402
+from sources import markdown_plain  # noqa: E402
 
 
 class TestCliArgs(unittest.TestCase):
@@ -122,8 +123,10 @@ class TestRipgrepDiscovery(unittest.TestCase):
     def test_prefilter_batches_large_path_lists_below_exec_limit(self):
         paths = [Path(f"/Users/alice/my-app/session-{i:02d}.jsonl") for i in range(8)]
         completed = mock.Mock(returncode=1, stdout=b"")
+        # Room for the fixed arguments (the term's pattern is most of them) and a few paths.
+        limit = 160 + len(markdown_plain.raw_pattern("needle"))
         with mock.patch.object(server, "_find_ripgrep", return_value="/opt/homebrew/bin/rg"), \
-             mock.patch.object(server, "RIPGREP_ARG_CHUNK_BYTES", 160), \
+             mock.patch.object(server, "RIPGREP_ARG_CHUNK_BYTES", limit), \
              mock.patch.object(server.subprocess, "run", return_value=completed) as run:
             result = server._rg_prefilter(["needle"], paths)
 
@@ -132,7 +135,7 @@ class TestRipgrepDiscovery(unittest.TestCase):
         passed_paths = []
         for call in run.call_args_list:
             cmd = call.args[0]
-            self.assertLessEqual(sum(len(os.fsencode(arg)) + 1 for arg in cmd), 160)
+            self.assertLessEqual(sum(len(os.fsencode(arg)) + 1 for arg in cmd), limit)
             passed_paths.extend(cmd[cmd.index("--") + 1:])
         self.assertEqual(passed_paths, [str(path) for path in paths])
 
