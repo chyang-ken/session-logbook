@@ -88,6 +88,10 @@ class TestVendorAssets(unittest.TestCase):
 class TestRipgrepDiscovery(unittest.TestCase):
     def setUp(self):
         server._search_fallback_warnings.clear()
+        # These tests fake ripgrep's process; its version check is not what they test.
+        gate = mock.patch.object(server, "_rg_gap_ok", return_value=True)
+        gate.start()
+        self.addCleanup(gate.stop)
 
     def tearDown(self):
         server._search_fallback_warnings.clear()
