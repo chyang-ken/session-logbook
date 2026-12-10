@@ -2275,6 +2275,13 @@
      The whole block has cursor:pointer to hint it's clickable; on hover it shifts color slightly to reinforce clickability. */
   .conv-foldable { cursor: pointer; }
   .conv-foldable .fold-full { display: none; }
+  /* A very long single-file conversation (.conv-long, set by renderConv): blocks off screen are
+     not laid out until they come near the viewport; `auto` keeps each block's real height once
+     it has been drawn. Containment clips paint at the block's edge, so the active-message ring
+     is drawn inside the block there. */
+  .conv-body.conv-long > .conv-turn,
+  .conv-body.conv-long > .conv-tools { content-visibility: auto; contain-intrinsic-block-size: auto 96px; }
+  .conv-body.conv-long > .conv-user.active { box-shadow: inset 0 0 0 2px rgba(var(--role-user-rgb), 0.55); }
   .conv-foldable.open .fold-summary { display: none; }
   .conv-foldable.open .fold-full { display: block; }
   .conv-foldable.open { cursor: pointer; }  /* still clickable to collapse after expanding */
@@ -2830,20 +2837,237 @@ function windowUserElement(data, slot) {
 }
 
 // Consecutive tool turns share one group; everything else renders as its own turn.
+// Folded texts not drawn yet, by the id their empty .fold-full carries; and, in a very long
+// conversation, the texts whose preview is not filled in yet (by the same id).
+const _lazyFolds = new Map();
+const _lazySummaries = new Map();
+let _lazyFoldSeq = 0;
+let _deferFoldSummaries = false;
+let _foldSummaryTimer = null;
+
+function fillFoldSummary(el) {
+  const id = el.dataset.foldSummary;
+  const text = _lazySummaries.get(id);
+  const head = Number(el.dataset.head), tail = Number(el.dataset.tail);
+  delete el.dataset.foldSummary; delete el.dataset.head; delete el.dataset.tail;
+  _lazySummaries.delete(id);
+  if (text !== undefined) el.innerHTML = foldSummaryInner(foldPreview(text), head, tail);
+}
+
+function fillFoldSummaries(root) {
+  root?.querySelectorAll?.('.fold-summary[data-fold-summary]').forEach(fillFoldSummary);
+}
+
+// Fill the previews a very long conversation drew without, a few milliseconds at a time,
+// starting at the block on screen and working down, then the ones above it.
+function scheduleFoldSummaries(body) {
+  clearTimeout(_foldSummaryTimer);
+  const pending = [...(body?.querySelectorAll?.('.fold-summary[data-fold-summary]') || [])];
+  if (!pending.length) return;
+  const anchor = convScrollAnchor(body);
+  const top = anchor ? body.children[anchor.index] : null;
+  const at = top ? pending.findIndex(el => top.contains(el)
+    || (top.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)) : 0;
+  const order = at > 0 ? pending.slice(at).concat(pending.slice(0, at)) : pending;
+  let next = 0;
+  const step = () => {
+    const until = performance.now() + 12;
+    while (next < order.length && performance.now() < until) {
+      const el = order[next++];
+      if (el.isConnected && el.dataset.foldSummary) fillFoldSummary(el);
+    }
+    if (next < order.length) _foldSummaryTimer = setTimeout(step, 0);
+  };
+  _foldSummaryTimer = setTimeout(step, 0);
+}
+
+function markdownHasRawHtml(node) {
+  if (Array.isArray(node)) return node.some(markdownHasRawHtml);
+  if (!node || typeof node !== 'object') return false;
+  if (node.type === 'html') return true;
+  for (const key of ['tokens', 'items', 'header', 'rows', 'cells']) {
+    if (node[key] && markdownHasRawHtml(node[key])) return true;
+  }
+  return false;
+}
+
+// The preview text of a folded message, or null when it must come from the sanitized HTML:
+// sanitizing can remove raw HTML elements (and their text) that Marked passed through.
+function lazyFoldPreview(text) {
+  if (typeof marked === 'undefined' || typeof DOMPurify === 'undefined') return null;
+  const tokens = marked.lexer(text);
+  if (markdownHasRawHtml(tokens)) return null;
+  return markdownPreviewText(marked.parser(tokens)) || text;
+}
+
+function materializeFold(full) {
+  const id = full?.dataset?.lazyFold;
+  if (!id) return;
+  const text = _lazyFolds.get(id);
+  delete full.dataset.lazyFold;
+  _lazyFolds.delete(id);
+  if (text !== undefined) full.innerHTML = renderMarkdown(text);
+}
+
+function materializeFolds(root) {
+  root?.querySelectorAll?.('.fold-full[data-lazy-fold]').forEach(materializeFold);
+}
+
+// Forget texts whose element left the page (a redraw replaced it).
+function pruneLazyFolds() {
+  if ((!_lazyFolds.size && !_lazySummaries.size) || !$conv?.querySelectorAll) return;
+  const live = new Set([...$conv.querySelectorAll('.fold-full[data-lazy-fold]')].map(el => el.dataset.lazyFold));
+  for (const id of [..._lazyFolds.keys()]) if (!live.has(id)) _lazyFolds.delete(id);
+  const pending = new Set([...$conv.querySelectorAll('.fold-summary[data-fold-summary]')].map(el => el.dataset.foldSummary));
+  for (const id of [..._lazySummaries.keys()]) if (!pending.has(id)) _lazySummaries.delete(id);
+}
+
+// In a .conv-long body most blocks have an estimated height until they are drawn, so a scroll
+// position computed once can land short. These settle over a few frames instead.
+// Blocks that come into view are laid out a frame or two later, so the position is re-applied
+// until it has held for three frames (at most about 0.2 s), unless the user scrolls meanwhile.
+function settleConvScroll(body, place) {
+  let frames = 0, stable = 0, cancelled = false;
+  const cancel = () => { cancelled = true; };
+  const events = ['wheel', 'touchstart', 'keydown', 'mousedown'];
+  events.forEach(ev => body.addEventListener(ev, cancel, {passive: true, once: true}));
+  const step = () => {
+    if (!cancelled) {
+      const before = body.scrollTop;
+      place();
+      stable = Math.abs(body.scrollTop - before) > 1 ? 0 : stable + 1;
+    }
+    if (!cancelled && ++frames < 12 && stable < 3) requestAnimationFrame(step);
+    else events.forEach(ev => body.removeEventListener(ev, cancel));
+  };
+  place();
+  requestAnimationFrame(step);
+}
+
+function revealConvBlock(el, block = 'start') {
+  const body = el.closest('.conv-body');
+  if (!body?.classList.contains('conv-long')) {
+    el.scrollIntoView({behavior: 'smooth', block});
+    return;
+  }
+  prepareConvLanding(body, el);
+  settleConvScroll(body, () => el.scrollIntoView({behavior: 'auto', block}));
+}
+
+// Before landing somewhere in a .conv-long body, fill the previews around the target, so the
+// blocks drawn there do not change height after the position has settled, and let the filler
+// continue from there.
+function prepareConvLanding(body, el) {
+  let top = el;
+  while (top && top.parentElement !== body) top = top.parentElement;
+  if (!top || !body.querySelector('.fold-summary[data-fold-summary]')) return;
+  const children = body.children;
+  const at = Array.prototype.indexOf.call(children, top);
+  for (let i = Math.max(0, at - 60); i < Math.min(children.length, at + 60); i++) fillFoldSummaries(children[i]);
+  requestAnimationFrame(() => scheduleFoldSummaries(body));
+}
+
+// The first block at the top of the viewport and how far it sits from the top: a position that
+// survives a redraw in which the heights of blocks above it are estimates again.
+function convScrollAnchor(body) {
+  if (!body?.children || !body.getBoundingClientRect) return null;
+  const top = body.getBoundingClientRect().top;
+  const children = body.children;
+  for (let i = 0; i < children.length; i++) {
+    const rect = children[i].getBoundingClientRect();
+    if (rect.bottom > top) return {index: i, offset: rect.top - top};
+  }
+  return null;
+}
+
+function restoreConvScroll(body, anchor, scrollTop) {
+  if (!body) return;
+  if (!anchor || !body.classList?.contains('conv-long')) { body.scrollTop = scrollTop; return; }
+  const el = body.children[Math.min(anchor.index, body.children.length - 1)];
+  if (!el) { body.scrollTop = scrollTop; return; }
+  prepareConvLanding(body, el);
+  settleConvScroll(body, () => {
+    body.scrollTop += el.getBoundingClientRect().top - body.getBoundingClientRect().top - anchor.offset;
+  });
+}
+
+// From this many turns a conversation is drawn as .conv-long: off-screen blocks are not laid out
+// and previews are filled in just after the page is drawn. A Session with 1,200 user messages
+// has about 10,000 turns; laying all of them out, and computing every preview first, took
+// over a second each.
+const CONV_LONG_TURNS = 1500;
+
 function convTurnsHtml(turns) {
-  const grouped = [];
-  for (const turn of turns) {
-    if (turn.type === 'tool') {
-      const last = grouped[grouped.length - 1];
-      if (last && last._group) last.tools.push(turn);
-      else grouped.push({ _group: true, tools: [turn] });
+  return convTurnBlocks(turns).map(block => block.html).join('');
+}
+
+// The top-level blocks a list of turns draws as, in order: consecutive tool turns form one
+// group, every other turn its own block. `start`/`end` are the turns a block covers; a block
+// whose html is empty (an unknown turn type) draws no element.
+function convTurnBlocks(turns, offset = 0) {
+  const blocks = [];
+  for (let i = 0; i < turns.length; i++) {
+    const turn = turns[i];
+    const last = blocks[blocks.length - 1];
+    if (turn.type === 'tool' && last && last.tools) {
+      last.tools.push(turn);
+      last.end = offset + i + 1;
     } else {
-      grouped.push(turn);
+      blocks.push(turn.type === 'tool'
+        ? {start: offset + i, end: offset + i + 1, tools: [turn]}
+        : {start: offset + i, end: offset + i + 1, turn});
     }
   }
-  return grouped.map(item => item._group
-    ? `<div class="conv-tools">${item.tools.map(renderConvTool).join('')}</div>`
-    : renderConvTurn(item)).join('');
+  for (const block of blocks) {
+    block.html = block.tools
+      ? `<div class="conv-tools">${block.tools.map(renderConvTool).join('')}</div>`
+      : renderConvTurn(block.turn);
+    delete block.tools;
+    delete block.turn;
+  }
+  return blocks;
+}
+
+function sameJson(a, b) {
+  if (a === b) return true;
+  if (typeof a !== 'object' || typeof b !== 'object' || !a || !b || Array.isArray(a) !== Array.isArray(b)) return false;
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const key of keys) if (!sameJson(a[key], b[key])) return false;
+  return true;
+}
+
+// How many leading blocks drawn for `oldTurns` still stand for `turns`: every block before the
+// one holding the turn just before the first difference (a tool group can grow by a turn).
+function convBlocksToKeep(blocks, oldTurns, turns) {
+  let first = 0;
+  while (first < oldTurns.length && first < turns.length && sameJson(oldTurns[first], turns[first])) first++;
+  const keep = blocks.findIndex(block => block.end > Math.max(0, first - 1));
+  return keep < 0 ? blocks.length : keep;
+}
+
+// Redraw a single-file conversation's body from the first block that changed, keeping every
+// element above it (its fold and tool state, its laid-out height, the reading position). A
+// live Session grows at the end, and redrawing all of a long one cost about a second per update.
+// Returns the element holding the new blocks (for event binding), or null when the body has to
+// be drawn whole.
+function patchConvTurns(body, data) {
+  const shown = body._convTurns;
+  if (!shown || !body.children || shown.id !== data.id || shown.raw !== _convRaw
+      || shown.includeRewound !== !!data.include_rewound) return null;
+  const elements = [...body.children];
+  const drawn = shown.blocks.filter(block => block.html.trim());
+  if (elements.length !== drawn.length || !data.turns.length) return null;
+  const turns = data.turns;
+  const kept = shown.blocks.slice(0, convBlocksToKeep(shown.blocks, shown.turns, turns));
+  const from = kept.length ? kept[kept.length - 1].end : 0;
+  const fresh = convTurnBlocks(turns.slice(from), from);
+  const holder = document.createElement('div');
+  holder.innerHTML = fresh.map(block => block.html).join('');
+  const keptElements = kept.filter(block => block.html.trim()).length;
+  elements.slice(keptElements).forEach(el => el.remove());
+  body._convTurns = {...shown, turns, blocks: kept.concat(fresh)};
+  return holder;
 }
 
 // One file's turns. A repeated turn is left out when the file that holds it is on screen above,
@@ -4779,6 +5003,16 @@ function ensureConvOverlay() {
     if (_convStandalone) return;
     if (e.target === $conv) closeConversation();
   });
+  // Whatever opens a fold (a click, find, a redraw keeping it open, or code added later), its
+  // full text is drawn before the browser paints it.
+  if (typeof MutationObserver !== 'undefined') {
+    new MutationObserver(records => {
+      for (const record of records) {
+        const el = record.target;
+        if (el.classList?.contains('conv-foldable') && el.classList.contains('open')) materializeFolds(el);
+      }
+    }).observe($conv, {subtree: true, attributes: true, attributeFilter: ['class']});
+  }
   document.body.appendChild($conv);
 }
 
@@ -5219,11 +5453,11 @@ function sessionMetadataTargets(data, meta) {
 }
 
 function redrawSessionMetadata(data, meta) {
-  const scrollTop = $conv?.querySelector('.conv-body')?.scrollTop || 0;
+  const before = $conv?.querySelector('.conv-body');
+  const scrollTop = before?.scrollTop || 0, anchor = convScrollAnchor(before);
   if (!_convStandalone) render();
   renderConv(data, findItem(data.id) || meta);
-  const body = $conv?.querySelector('.conv-body');
-  if (body) body.scrollTop = scrollTop;
+  restoreConvScroll($conv?.querySelector('.conv-body'), anchor, scrollTop);
 }
 
 async function editSessionTitle(data, meta) {
@@ -5592,9 +5826,9 @@ function renderConv(data, meta) {
   // differ so there's slight drift, but that beats jumping back to the top each time).
   head.querySelector('#conv-raw')?.addEventListener('click', () => {
     _convRaw = !_convRaw;
-    const scrollTop = body.scrollTop;
+    const scrollTop = body.scrollTop, anchor = convScrollAnchor(body);
     renderConv(data, meta);
-    $conv.querySelector('.conv-body').scrollTop = scrollTop;
+    restoreConvScroll($conv.querySelector('.conv-body'), anchor, scrollTop);
   });
   head.querySelector('#conv-title-edit')?.addEventListener('click', () => {
     editSessionTitle(data, meta);
@@ -5753,10 +5987,33 @@ function renderConv(data, meta) {
     bindRoot = holder.firstElementChild;
     currentPart.replaceWith(bindRoot);
   } else {
-    body.innerHTML = (win ? windowBodyHtml(win, data, winStream) : convTurnsHtml(data.turns))
-      || '<div class="empty">— no conversation content —</div>';
-    if (body.dataset) body.dataset.windowKey = windowKey;
+    // A single-file conversation keeps what is on screen and redraws only from the first block
+    // that changed (patchConvTurns); anything else is drawn whole.
+    const long = !win && (data.turns?.length || 0) >= CONV_LONG_TURNS;
+    _deferFoldSummaries = long;
+    try {
+      const patched = win ? null : patchConvTurns(body, data);
+      if (patched) {
+        const added = [...patched.children];
+        body.append(...added);
+        bindRoot = {querySelectorAll: sel => added.flatMap(el =>
+          [...(el.matches(sel) ? [el] : []), ...el.querySelectorAll(sel)])};
+      } else {
+        const blocks = win ? null : convTurnBlocks(data.turns);
+        body.innerHTML = (win ? windowBodyHtml(win, data, winStream) : blocks.map(block => block.html).join(''))
+          || '<div class="empty">— no conversation content —</div>';
+        if (body.dataset) body.dataset.windowKey = windowKey;
+        body._convTurns = win ? null : {id: data.id, raw: _convRaw, includeRewound: !!data.include_rewound,
+                                        turns: data.turns, blocks};
+      }
+    } finally {
+      _deferFoldSummaries = false;
+    }
+    // A very long conversation lets the browser skip laying out blocks that are off screen.
+    body.classList?.toggle('conv-long', long);
+    if (long) scheduleFoldSummaries(body);
   }
+  pruneLazyFolds();
 
   // Number user turns + add anchors (for navigation jumps). A turn folded aside -- repeated from
   // a file not on screen, or not carried into the next file -- is not a stop for navigation.
@@ -5791,6 +6048,7 @@ function renderConv(data, meta) {
       if (e.target.closest('a, button, [role="button"], input, textarea, mark.conv-find-active')) return;
       const sel = window.getSelection();
       if (sel && sel.toString().length > 0) return;
+      materializeFolds(el);
       el.classList.toggle('open');
     });
   });
@@ -5861,7 +6119,10 @@ function bindConvNav(body, head) {
   function scrollToLatest() {
     if (total > 0) setActive(total - 1);
     mode = 'programmatic';
-    body.scrollTo({top: body.scrollHeight, behavior: 'smooth'});
+    if (body.classList.contains('conv-long')) {
+      if (body.lastElementChild) prepareConvLanding(body, body.lastElementChild);
+      settleConvScroll(body, () => { body.scrollTop = body.scrollHeight; });
+    } else body.scrollTo({top: body.scrollHeight, behavior: 'smooth'});
   }
 
   $latest.addEventListener('click', scrollToLatest);
@@ -5876,7 +6137,7 @@ function bindConvNav(body, head) {
     i = Math.max(0, Math.min(total - 1, i));
     setActive(i);
     mode = 'programmatic';
-    userTurns[i].scrollIntoView({behavior: 'smooth', block: 'start'});
+    revealConvBlock(userTurns[i], 'start');
   }
 
   // User actively scrolls -> unlock the listener
@@ -5975,7 +6236,7 @@ function bindConvFind(body, head) {
     $cur.textContent = i + 1;
     $prev.disabled = false;
     $next.disabled = false;
-    cur.scrollIntoView({behavior: 'smooth', block: 'center'});
+    revealConvBlock(cur, 'center');
   }
 
   function performSearch(raw) {
@@ -6005,6 +6266,8 @@ function bindConvFind(body, head) {
 
     // Soft-fold interaction: when the search term hits the full text of a turn, auto-expand that turn so the hit is directly visible.
     // Without expanding, the hit might be inside the hidden fold-full, causing a "count exceeds what's visible" mismatch in the UI.
+    fillFoldSummaries(body);
+    materializeFolds(body);
     body.querySelectorAll('.conv-foldable').forEach(el => {
       const fullEl = el.querySelector('.fold-full');
       if (fullEl && fullEl.textContent.toLowerCase().includes(qLower)) {
@@ -6183,19 +6446,51 @@ function renderFoldableText(text, headLen, tailLen, useMarkdown) {
   const t = text || '';
   // Raw mode globally overrides useMarkdown: source text is escaped and shown monospace (no .md, keeps pre-wrap).
   const useMd = useMarkdown && !_convRaw;
-  const fullInner = useMd ? renderMarkdown(t) : escapeHtml(t);
   const fullCls = useMd ? 'md' : 'raw';
   const threshold = headLen + tailLen + 150;  // don't fold when only slightly over the threshold, to avoid meaningless hints like hidden=20
   if (t.length <= threshold) {
-    return `<div class="conv-text ${fullCls}">${fullInner}</div>`;
+    return `<div class="conv-text ${fullCls}">${useMd ? renderMarkdown(t) : escapeHtml(t)}</div>`;
   }
-  const preview = useMd ? (markdownPreviewText(fullInner) || t) : t;
+  // A folded message's full text is drawn when the fold first opens (see materializeFold), not
+  // with the conversation: a long Session folds over a thousand messages, and sanitizing and
+  // drawing all of them up front was most of its opening time. The preview needs only the
+  // text of the rendered Markdown, and without raw HTML in the source that text is the same
+  // with or without sanitizing, so it is read from Marked's output in an inert template.
+  if (!useMd || typeof marked === 'undefined' || typeof DOMPurify === 'undefined') {
+    const fullInner = useMd ? renderMarkdown(t) : escapeHtml(t);
+    const preview = useMd ? (markdownPreviewText(fullInner) || t) : t;
+    return `
+    <div class="conv-text fold-summary">${foldSummaryInner(preview, headLen, tailLen)}</div>
+    <div class="conv-text ${fullCls} fold-full">${fullInner}</div>`;
+  }
+  const id = String(++_lazyFoldSeq);
+  _lazyFolds.set(id, t);
+  const full = `<div class="conv-text md fold-full" data-lazy-fold="${id}"></div>`;
+  if (_deferFoldSummaries) {
+    // A very long conversation: the exact preview is filled in right after the page is drawn
+    // (scheduleFoldSummaries), nearest the reading position first. Until then the block shows
+    // the start of the message as written.
+    _lazySummaries.set(id, t);
+    return `
+    <div class="conv-text fold-summary" data-fold-summary="${id}" data-head="${headLen}" data-tail="${tailLen}">${escapeHtml(t.slice(0, headLen))}<span class="fold-hint">⋯ click to expand ⋯</span></div>
+    ${full}`;
+  }
+  return `
+    <div class="conv-text fold-summary">${foldSummaryInner(foldPreview(t), headLen, tailLen)}</div>
+    ${full}`;
+}
+
+function foldSummaryInner(preview, headLen, tailLen) {
   const head = preview.slice(0, headLen);
   const tail = preview.slice(-tailLen);
   const hidden = Math.max(0, preview.length - headLen - tailLen).toLocaleString();
-  return `
-    <div class="conv-text fold-summary">${escapeHtml(head)}<span class="fold-hint">⋯ ${hidden} chars hidden · click to expand ⋯</span>${escapeHtml(tail)}</div>
-    <div class="conv-text ${fullCls} fold-full">${fullInner}</div>`;
+  return `${escapeHtml(head)}<span class="fold-hint">⋯ ${hidden} chars hidden · click to expand ⋯</span>${escapeHtml(tail)}`;
+}
+
+// The text a folded message previews: its rendered Markdown as plain text.
+function foldPreview(text) {
+  const lazy = lazyFoldPreview(text);
+  return lazy !== null ? lazy : (markdownPreviewText(renderMarkdown(text)) || text);
 }
 
 // Fold thresholds per turn type (first N chars / last N chars). tool / system_event stay single-line
@@ -6937,6 +7232,7 @@ function captureConvUiState(body) {
     .map((el, i) => el.classList.contains('open') ? i : -1).filter(i => i >= 0);
   return {
     scrollTop: body.scrollTop,
+    anchor: body.classList?.contains('conv-long') ? convScrollAnchor(body) : null,
     nearBottom,
     openTools: openIdx('.conv-tool'),
     openFolds: openIdx('.conv-foldable'),
@@ -6946,12 +7242,17 @@ function captureConvUiState(body) {
 function restoreConvUiState(body, snap) {
   const reopen = (sel, idxs) => {
     const els = body.querySelectorAll(sel);
-    idxs.forEach(i => els[i] && els[i].classList.add('open'));
+    idxs.forEach(i => { if (els[i]) { materializeFolds(els[i]); els[i].classList.add('open'); } });
   };
   reopen('.conv-tool', snap.openTools);
   reopen('.conv-foldable', snap.openFolds);
   // Reading the tail → keep following it; otherwise hold the exact position
-  body.scrollTop = snap.nearBottom ? body.scrollHeight : snap.scrollTop;
+  if (snap.nearBottom && body.classList?.contains('conv-long')) {
+    if (body.lastElementChild) prepareConvLanding(body, body.lastElementChild);
+    settleConvScroll(body, () => { body.scrollTop = body.scrollHeight; });
+  }
+  else if (snap.nearBottom) body.scrollTop = body.scrollHeight;
+  else restoreConvScroll(body, snap.anchor, snap.scrollTop);
 }
 
 function convLivePaused() {

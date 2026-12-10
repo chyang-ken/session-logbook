@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 import sqlite3
 import threading
+import time
 
 from sources import history_index
 from sources.claude_text import anchored_user_text, normalize_record, project_relay_text
@@ -68,7 +69,15 @@ def _load(path):
         with closing(sqlite3.connect(str(cache), timeout=1)) as connection, connection:
             connection.execute('CREATE TABLE IF NOT EXISTS claude_sources (path TEXT PRIMARY KEY, value TEXT)')
             found = connection.execute('SELECT value FROM claude_sources WHERE path=?', (str(path),)).fetchone()
-            return json.loads(found[0]) if found else None
+        if not found:
+            return None
+        value = json.loads(found[0])
+        # When it was written, by whichever process: the write throttle below holds across the
+        # dashboard and every Agent CLI call. The stamp is not part of the summary itself.
+        saved_at = value.pop('_saved_at', None)
+        if isinstance(saved_at, (int, float)):
+            _LAST_SAVED[str(path)] = max(saved_at, _LAST_SAVED.get(str(path), saved_at))
+        return value
     except (OSError, sqlite3.Error, ValueError):
         return None
 
@@ -82,9 +91,36 @@ def _save(path, value):
         with closing(sqlite3.connect(str(cache), timeout=1)) as connection, connection:
             connection.execute('CREATE TABLE IF NOT EXISTS claude_sources (path TEXT PRIMARY KEY, value TEXT)')
             connection.execute('INSERT OR REPLACE INTO claude_sources VALUES (?, ?)',
-                               (str(path), json.dumps(value)))
+                               (str(path), json.dumps(dict(value, _saved_at=time.time()))))
     except (OSError, sqlite3.Error):
         pass  # Source reads work even when the optional cache is unavailable.
+
+
+# The index stores one JSON value per transcript, so recording a single appended line rewrites
+# the whole value: about 23 MB for an 80,000-line transcript, roughly 80 MB of disk traffic with
+# SQLite's rollback journal, every time a live Session that someone is reading grows. A large
+# value is therefore written at most once per SAVE_INTERVAL per transcript. Nothing is lost by
+# waiting: the value in memory stays current for this process, and a reader that finds an older
+# saved value (another process, or after a restart) extends it from the saved end, verified by
+# the prefix digest, as it always has. The time of the last write is stored with the value, so
+# the limit also holds across processes: every Agent CLI call is a new one.
+SAVE_INTERVAL = 60.0
+SAVE_ALWAYS_ROWS = 2000
+_LAST_SAVED = {}  # str(path) -> wall-clock time of the last write seen by this process
+save_stats = {'written': 0, 'deferred': 0}
+
+
+def _save_soon(path, value):
+    key = str(path)
+    now = time.time()
+    last = _LAST_SAVED.get(key)
+    if (last is not None and len(value['rows']) > SAVE_ALWAYS_ROWS
+            and now - last < SAVE_INTERVAL):
+        save_stats['deferred'] += 1
+        return
+    _LAST_SAVED[key] = now
+    save_stats['written'] += 1
+    _save(path, value)
 
 
 def summary(path):
@@ -151,7 +187,7 @@ def summary(path):
     if history_index.signature(path) != signature:
         raise ValueError('Claude source changed during indexing; retry the read')
     _MEMORY[str(path)] = value
-    _save(path, value)
+    _save_soon(path, value)
     return value
 
 

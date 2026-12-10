@@ -366,6 +366,47 @@ class DescribeMemoTests(unittest.TestCase):
         self.assertEqual(third["total_lines"], 4)
         self.assertEqual(third["digest"], history_index.digest(self.selected, third["end"]).hexdigest())
 
+    def test_a_large_index_value_is_written_at_most_once_per_interval(self):
+        """A live transcript's whole index value is not rewritten for every appended line."""
+        with mock.patch.object(claude_history, "SAVE_ALWAYS_ROWS", 1), \
+                mock.patch.dict(claude_history._LAST_SAVED, {}, clear=True):
+            claude_history.summary(self.selected)
+            saved = claude_history._load(self.selected.resolve())
+            self.write(R1, [self.row(R1, "u3", "u2")], mode="a")
+            claude_history.summary(self.selected)
+            self.assertEqual(claude_history._load(self.selected.resolve())["total_lines"],
+                             saved["total_lines"])  # deferred
+            # Another reader (a new process, or this one after a restart) extends the older
+            # saved value from its end and reaches the same answer.
+            current = claude_history._MEMORY.pop(str(self.selected.resolve()))
+            self.assertEqual(claude_history.summary(self.selected), current)
+            claude_history._LAST_SAVED[str(self.selected.resolve())] -= claude_history.SAVE_INTERVAL
+            self.write(R1, [self.row(R1, "u4", "u3")], mode="a")
+            claude_history.summary(self.selected)
+            self.assertEqual(claude_history._load(self.selected.resolve())["total_lines"], 4)
+
+    def test_the_write_limit_holds_for_a_new_process(self):
+        """Every Agent CLI call is a new process; it must not rewrite a value written just now."""
+        with mock.patch.object(claude_history, "SAVE_ALWAYS_ROWS", 1), \
+                mock.patch.dict(claude_history._LAST_SAVED, {}, clear=True):
+            claude_history.summary(self.selected)
+            saved = claude_history._load(self.selected.resolve())
+            self.assertNotIn("_saved_at", saved)
+            for _ in range(2):  # two more "processes", each starting from the saved value
+                claude_history._MEMORY.clear()
+                claude_history._LAST_SAVED.clear()
+                self.write(R1, [self.row(R1, "u%d" % (3 + _), "u2")], mode="a")
+                claude_history.summary(self.selected)
+            self.assertEqual(claude_history._load(self.selected.resolve())["total_lines"],
+                             saved["total_lines"])
+
+    def test_a_small_index_value_is_always_written(self):
+        with mock.patch.dict(claude_history._LAST_SAVED, {}, clear=True):
+            claude_history.summary(self.selected)
+            self.write(R1, [self.row(R1, "u3", "u2")], mode="a")
+            claude_history.summary(self.selected)
+            self.assertEqual(claude_history._load(self.selected.resolve())["total_lines"], 3)
+
     def test_a_new_sibling_file_is_seen(self):
         claude_history.describe(self.selected)
         self.write(R3, [self.row(R3, "u2")])
