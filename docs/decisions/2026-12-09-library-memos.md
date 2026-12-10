@@ -94,4 +94,4 @@ first time it is opened and about 2-3 s to draw (sanitizing and laying out ~100,
 a live update of such a transcript redraws all of it. A manual refresh still waits for a
 scan of the library (0.3-1 s, longer when a new large transcript must be read).
 
-**Commit.** (filled in after merge)
+**Commit.** 3229d9f
