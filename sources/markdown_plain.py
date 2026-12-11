@@ -51,6 +51,9 @@ _BLOCK = re.compile(r"(?m)^[ \t]*(?:(?:#{1,6}|[-+*]|\d{1,9}[.)])[ \t]+|>[ \t]?)+
 
 # Whether plain() could change the text at all.
 _SYNTAX = re.compile(r"[*_~`\[]|(?m:^[ \t]*(?:[#>+-]|\d))")
+# Whether it could change the text inside a word: only inline syntax can (line-start markers
+# end in whitespace, which no search term holds).
+_INLINE = re.compile(r"[*_~`\[]")
 
 # What plain() may remove between two characters it keeps. The target part is wider than
 # _LINK's on purpose: in a raw line it may hold escaped characters.
@@ -74,13 +77,26 @@ def plain(text):
 class Text:
     """One message as search sees it: the words as written and without Markdown syntax."""
 
-    __slots__ = ("text", "lower", "_plain", "_plain_lower")
+    __slots__ = ("text", "lower", "_plain", "_plain_lower", "_inline")
 
     def __init__(self, text):
         self.text = text
         self.lower = text.lower()
         self._plain = None
         self._plain_lower = None
+        self._inline = None
+
+    def _could_split(self, term):
+        """Whether `term`, not written out here, could still be in the text without syntax.
+
+        plain() only deletes, so that needs inline syntax in the text and every character of
+        the term in it. Most messages fail one of the two, and are spared building plain().
+        """
+        if self._plain is not None:
+            return True
+        if self._inline is None:
+            self._inline = _INLINE.search(self.text) is not None
+        return self._inline and all(c in self.lower for c in set(term))
 
     def _strip(self):
         if self._plain is None:
@@ -97,7 +113,7 @@ class Text:
 
     def has(self, term):
         """Whether `term` (lowercase) is in the text as written or without its syntax."""
-        return term in self.lower or term in self._strip()
+        return term in self.lower or (self._could_split(term) and term in self._strip())
 
     def find(self, term):
         """(text to show, index of `term` in it), or None when the term is absent.
@@ -109,6 +125,8 @@ class Text:
         at = self.lower.find(term)
         if at >= 0:
             return self.text, at
+        if not self._could_split(term):
+            return None
         at = self._strip().find(term)
         if at >= 0:
             return self._plain, at
@@ -159,8 +177,9 @@ def raw_pattern(term):
 
 
 # split_pattern() grows with the square of the term's length; past this a caller treats
-# every file as possibly holding a split term.
-SPLIT_PATTERN_MAX = 32
+# every file as possibly holding a split term. 64 keeps a pasted session id (36) inside: its
+# pattern is about 20 KB, and ripgrep runs it over 2.6 GB in under a second.
+SPLIT_PATTERN_MAX = 64
 
 
 def can_split(term):

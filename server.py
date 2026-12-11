@@ -3164,47 +3164,92 @@ def _rg_prefilter(terms, paths):
     return candidate or set()
 
 
-def _rg_split_files(terms, paths):
-    """Paths in which some term may occur split by Markdown syntax; None when unknown.
+class RipgrepFiles:
+    """`rg -l` commands started now and read later; stop() ends whatever still runs.
 
-    One ripgrep pass per term with markdown_plain.split_pattern, unioned across terms
-    (a split in a file that lacks another term still counts). A file outside the result
-    can hold a term only as written, so the Agent CLI tests its lines with the cheaper
-    as-written test. None - ripgrep missing or failing, or a term too long for the
-    pattern - means every file keeps the full test.
+    result() is the set of files found, None when ripgrep failed, or PENDING while it runs.
+    The commands run one after another on a daemon thread, so a caller keeps working.
     """
+    PENDING = object()
+
+    def __init__(self, commands):
+        self._commands, self._procs, self._found = commands, [], set()
+        self._failed = self._stopped = False
+        self._done = threading.Event()
+        threading.Thread(target=self._run, name="ripgrep-files", daemon=True).start()
+
+    def _run(self):
+        try:
+            for cmd in self._commands:
+                if self._stopped:
+                    self._failed = True
+                    return
+                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                self._procs.append(proc)
+                out, _ = proc.communicate()
+                if proc.returncode not in (0, 1):
+                    self._failed = True
+                    return
+                self._found.update(line for line in out.decode("utf-8", "replace").splitlines() if line)
+        except OSError:
+            self._failed = True
+        finally:
+            self._done.set()
+
+    def result(self, wait=False):
+        if wait:
+            self._done.wait()
+        elif not self._done.is_set():
+            return self.PENDING
+        return None if self._failed else set(self._found)
+
+    def stop(self):
+        self._stopped = True
+        for proc in self._procs:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def _rg_split_job(terms, paths):
+    """Start the split check of _rg_split_files; None when it cannot answer at all."""
     rg_executable = _find_ripgrep()
     if not rg_executable or not _rg_gap_ok(rg_executable):
         return None
-    path_strs = [str(p) for p in paths]
-    found = set()
+    patterns = []
     for term in terms:
         if not markdown_plain.can_split(term):
             continue
         pattern = markdown_plain.split_pattern(term)
         if pattern is None:
             return None
-        fixed = [rg_executable, "-l", "-i", "--no-messages", "-e", pattern, "--"]
-        fixed_bytes = sum(len(os.fsencode(arg)) + 1 for arg in fixed)
-        batch, batch_bytes, batches = [], fixed_bytes, []
-        for path_str in path_strs:
-            arg_bytes = len(os.fsencode(path_str)) + 1
-            if batch and batch_bytes + arg_bytes > RIPGREP_ARG_CHUNK_BYTES:
-                batches.append(batch)
-                batch, batch_bytes = [], fixed_bytes
-            batch.append(path_str)
-            batch_bytes += arg_bytes
-        if batch:
-            batches.append(batch)
-        for path_batch in batches:
-            try:
-                r = subprocess.run([*fixed, *path_batch], capture_output=True, timeout=60)
-            except (OSError, subprocess.TimeoutExpired):
-                return None
-            if r.returncode not in (0, 1):
-                return None
-            found.update(line for line in r.stdout.decode("utf-8", "replace").splitlines() if line)
-    return found
+        patterns += ["-e", pattern]
+    fixed = [rg_executable, "-l", "-i", "--no-messages", *patterns, "--"]
+    fixed_bytes = sum(len(os.fsencode(arg)) + 1 for arg in fixed)
+    batch, batch_bytes, commands = [], fixed_bytes, []
+    for path_str in (str(p) for p in paths) if patterns else ():
+        arg_bytes = len(os.fsencode(path_str)) + 1
+        if batch and batch_bytes + arg_bytes > RIPGREP_ARG_CHUNK_BYTES:
+            commands.append([*fixed, *batch])
+            batch, batch_bytes = [], fixed_bytes
+        batch.append(path_str)
+        batch_bytes += arg_bytes
+    if batch:
+        commands.append([*fixed, *batch])
+    return RipgrepFiles(commands)
+
+
+def _rg_split_files(terms, paths):
+    """Paths in which some term may occur split by Markdown syntax; None when unknown.
+
+    One ripgrep pass with every term's markdown_plain.split_pattern (a file with a split in
+    any of them counts, even if it lacks another term). A file outside the result can hold
+    a term only as written, so the Agent CLI tests its lines with the cheaper as-written
+    test. None - ripgrep missing or failing, or a term too long for the pattern - means
+    every file keeps the full test. The CLI starts it with _rg_split_job and reads it
+    later, so the scan overlaps its own reading.
+    """
+    job = _rg_split_job(terms, paths)
+    return None if job is None else job.result(wait=True)
 
 
 def _search_text_dir():

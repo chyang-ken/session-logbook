@@ -15,6 +15,7 @@ import re
 import sys
 import subprocess
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode
 from datetime import datetime, timezone
 from pathlib import Path
@@ -479,28 +480,36 @@ def search_sessions(
                    and not codex_source.is_codex_path(path)
                    and not devin_source.is_devin_path(path) and not server._is_pi_path(path)
                    and not ag_source.is_antigravity_path(path)}
-    split_files = server._rg_split_files(terms, sorted(scanned)) if scanned else None
-    written_only = (markdown_plain.line_test(terms, split=False)
-                    if split_files is not None else None)
+    # Both checks below are ripgrep passes over many files (seconds on common words). They
+    # run on other cores while this loop reads metadata and messages: until the split check
+    # answers, a file gets the full line test, which is always correct, only slower.
+    background = ThreadPoolExecutor(max_workers=1)
+    split_job = server._rg_split_job(terms, sorted(scanned)) if scanned else None
+    written_only = None
 
     # A Codex continuation is read through every page of its history, so the file
     # prefilter cannot rule it out by its own file. Ask the files its history reads
     # instead: a term none of them holds can only come from metadata (checked below), so
     # a continuation whose files and metadata cannot hold every term is never read.
-    continuation_files, continuation_hits = {}, None
     continuations = [path for path in paths if codex_source.is_codex_path(path)
                      and (codex_source._read_session_meta(path) or {}).get('history_base')]
-    if continuations and prefiltered is not None:
-        _, continuation_files = server._continuation_files(continuations)
-        chain_files = sorted({f for files in continuation_files.values() for f in files})
-        if chain_files:
-            continuation_hits = {}
-            for term in terms:
-                hits = server._rg_prefilter([term], [Path(f) for f in chain_files])
-                if hits is None:
-                    continuation_hits = None
-                    break
-                continuation_hits[term] = hits
+
+    def continuation_check():
+        """({continuation: files}, {term: files holding it}) or ({}, None) when unknown."""
+        _, files_by_path = server._continuation_files(continuations)
+        chain_files = sorted({f for files in files_by_path.values() for f in files})
+        if not chain_files:
+            return files_by_path, None
+        hits_by_term = {}
+        for term in terms:
+            hits = server._rg_prefilter([term], [Path(f) for f in chain_files])
+            if hits is None:
+                return files_by_path, None
+            hits_by_term[term] = hits
+        return files_by_path, hits_by_term
+
+    continuation_job = (background.submit(continuation_check)
+                        if continuations and prefiltered is not None else None)
     # Codex titles usually live outside transcript files, so ripgrep cannot see them.
     # Resolve only title-matching Codex IDs here; all other paths retain the cheap transcript
     # prefilter and avoid full metadata parsing.
@@ -584,15 +593,21 @@ def search_sessions(
         display_title = title_override or custom_title
         if role == "any" and any(term in f"{custom_title} {title_override}".lower() for term in terms):
             snippets.append({"role": "title", "line": None, "text": display_title})
-        if continuation_hits is not None and path in continuation_files:
-            files = continuation_files[path]
-            possible = {term for term in terms if any(f in continuation_hits[term] for f in files)}
-            if not set(terms) <= found | possible:
-                continue
+        if continuation_job is not None and path in continuations:
+            continuation_files, continuation_hits = continuation_job.result()
+            if continuation_hits is not None and path in continuation_files:
+                files = continuation_files[path]
+                possible = {term for term in terms if any(f in continuation_hits[term] for f in files)}
+                if not set(terms) <= found | possible:
+                    continue
 
         file_admits = admits
-        if written_only is not None and str(path) in scanned and str(path) not in split_files:
-            file_admits = written_only
+        if split_job is not None and str(path) in scanned:
+            split_files = split_job.result()
+            if split_files not in (None, split_job.PENDING) and str(path) not in split_files:
+                if written_only is None:
+                    written_only = markdown_plain.line_test(terms, split=False)
+                file_admits = written_only
 
         def scan(item=item, path=path, file_admits=file_admits):
             """(terms found, snippets) in this file's messages, read from the start."""
@@ -657,6 +672,10 @@ def search_sessions(
             "parent_session_id": item["parent_session_id"],
             "snippets": snippets,
         })
+
+    if split_job is not None:
+        split_job.stop()  # a search that finished first has no use for the rest of the scan
+    background.shutdown(wait=False)
 
     # The same Claude session can have a tiny worktree placeholder and a real project copy.
     # Keep the largest matching copy, aligned with the dashboard's card behavior.
