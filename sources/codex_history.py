@@ -157,6 +157,96 @@ def fork_lineage(meta):
     return {'session_id': parent, 'ordinal_exclusive': ordinal if type(ordinal) is int else None}
 
 
+def side_chat_lineage(meta):
+    """Describe a Codex side chat: a conversation the user opened beside another thread.
+
+    Codex records a side chat the way it records a user fork -- forked_from_id,
+    forked_from_ordinal_exclusive and a history_base into the parent's file -- and adds
+    attached_thread: true. Its first own record is a harness message ("Side conversation
+    boundary.") telling the model that everything before it is the parent's history, handed
+    over as reference only. A plain user fork carries no attached_thread and no boundary.
+
+    This is the one place that recognizes the marker. Lineage is fork_lineage()'s answer, so
+    a side chat keeps every fork field it had; only what an export presents changes (see
+    export_scope).
+    """
+    if not isinstance(meta, dict) or meta.get('attached_thread') is not True:
+        return None
+    return fork_lineage(meta)
+
+
+# Issues that describe only the parent prefix a side chat was handed, never its own records.
+_PREFIX_ISSUES = frozenset({'unverified_parent_history', 'missing_history_segment',
+                            'ambiguous_history_segment', 'missing_history_base'})
+
+
+def _first_ordinal(segment):
+    rows = segment.get('records')
+    if rows:
+        return rows[0]['record'].get('ordinal')
+    coordinates = segment.get('coordinates') or ()
+    return coordinates[0][3] if coordinates and len(coordinates[0]) > 3 else None
+
+
+def _span(segment):
+    rows = segment.get('records')
+    if rows:
+        return rows[0]['line'], rows[-1]['line']
+    coordinates = segment.get('coordinates') or ()
+    return (coordinates[0][0], coordinates[-1][0]) if coordinates else (None, None)
+
+
+def export_scope(path, history):
+    """The part of a session's effective history that an export presents as the session.
+
+    Every session except a Codex side chat comes back unchanged, with side_chat None.
+
+    A side chat's effective history starts with the parent thread's records up to the branch
+    point. Codex gives them to the side chat's model as reference only, and they can run to
+    thousands of records ahead of a few side-chat turns. Exports (Markdown, anchored, handoff,
+    CLI context / follow / observe) therefore drop every segment that belongs to another
+    session and name the parent instead; the reader keeps the full history and its own fork
+    navigation. An issue that concerns only that dropped prefix -- raised on the side chat's
+    opening page, whose first ordinal is exactly the branch point -- is moved to
+    parent_history, so a side chat whose parent cannot be found here still exports complete.
+
+    Works on resolve()/load() results and on history_index plans (segments with coordinates
+    and no records). Adds side_chat (the lineage) and parent_history ({'files', 'issues'}).
+    """
+    from sources import codex
+    sid = (codex._read_session_meta(path) or {}).get('id')
+    own = [s for s in history.get('segments', ()) if sid and s.get('session_id') == sid]
+    opening, lineage = None, None
+    for segment in own:
+        lineage = side_chat_lineage(codex._read_session_meta(segment['path']))
+        if lineage:
+            opening = segment
+            break
+    if not lineage:
+        return {**history, 'side_chat': None}
+    dropped = [s for s in history['segments'] if s.get('session_id') != sid]
+    meta = codex._read_session_meta(opening['path']) or {}
+    base = meta.get('history_base')
+    branch = lineage['ordinal_exclusive']
+    proven_start = (type(branch) is int and _first_ordinal(opening) == branch
+                    and (not isinstance(base, dict) or base.get('end_ordinal_exclusive') == branch))
+    prefix_issues = [issue for issue in history.get('issues', ())
+                     if proven_start and issue.get('reason') in _PREFIX_ISSUES
+                     and issue.get('path') == opening['path']]
+    issues = [issue for issue in history.get('issues', ()) if issue not in prefix_issues]
+    own_paths = {s['path'] for s in own}
+    files = []
+    for segment in dropped:
+        first, last = _span(segment)
+        files.append({'path': segment['path'], 'session_id': segment.get('session_id'),
+                      'first_line': first, 'last_line': last})
+    scoped = {**history, 'segments': own, 'issues': issues, 'complete': not issues,
+              'side_chat': lineage, 'parent_history': {'files': files, 'issues': prefix_issues}}
+    if 'records' in history:
+        scoped['records'] = [r for r in history['records'] if r['path'] in own_paths]
+    return scoped
+
+
 def _epoch(stamp):
     """Parse a record timestamp; return None when it is absent or not a usable instant."""
     if not isinstance(stamp, str) or not stamp:

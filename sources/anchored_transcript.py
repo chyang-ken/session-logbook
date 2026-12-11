@@ -136,7 +136,7 @@ def parse_turn_ref(value):
 
 # ───────────────────────── Self-describing header (download artifact only) ─────────────────────────
 
-def digest_header(jsonl_path, source="claude", source_files=None) -> str:
+def digest_header(jsonl_path, source="claude", source_files=None, scope=None) -> str:
     """Add a self-describing header to the download artifact: so a cold recipient with no context on
     this repo (another agent) can understand it from this .txt alone —— how to read the anchors,
     where the original file is, and where to recover the truncated detail.
@@ -170,7 +170,14 @@ def digest_header(jsonl_path, source="claude", source_files=None) -> str:
     ]
     if source == 'codex':
         from sources import codex, codex_history
-        files = codex_history.references(jsonl_path) if source_files is None else source_files
+        # `scope` is export_scope()'s answer when the caller already has it; a side chat
+        # lists only its own files here and names the parent's separately below.
+        if scope is None and source_files is None:
+            scope = codex_history.export_scope(jsonl_path, codex_history.load(jsonl_path))
+        if source_files is None:
+            source_files = codex_history.references(jsonl_path, scope)
+        files = source_files
+        side = (scope or {}).get('side_chat')
         lines = [line.replace('SOURCE (full, authoritative)', 'ENTRY SOURCE (one physical segment)')
                  .replace('line <n> in the SOURCE jsonl above', 'line <n> in the accompanying SOURCE file')
                  .replace('open that file at the cited [L#] line.', 'open the accompanying SOURCE file at [L#].') for line in lines]
@@ -179,7 +186,18 @@ def digest_header(jsonl_path, source="claude", source_files=None) -> str:
         lines += ['# A source file path is not the stable Session ID; inherited sources belong to their own session.']
         meta = codex._read_session_meta(jsonl_path)
         forked = codex_history.fork_lineage(meta)
-        if forked:
+        if side:
+            at = side['ordinal_exclusive']
+            parent = scope['parent_history']
+            lines += ['# SIDE CHAT OF SESSION: ' + side['session_id'] +
+                      (' at ordinal ' + str(at) if at is not None else ' (branch point not recorded)'),
+                      "# Codex handed this side chat the parent's earlier history as reference only.",
+                      '# That history is NOT included below; read the parent session itself if it is needed.']
+            lines += [f"# PARENT HISTORY NOT INCLUDED: {f['path']} L{f['first_line']}-L{f['last_line']}"
+                      f" (session {f['session_id']})" for f in parent['files']]
+            lines += ['# PARENT HISTORY NOT FOUND HERE: ' + json.dumps(issue, sort_keys=True)
+                      for issue in parent['issues']]
+        elif forked:
             at = forked['ordinal_exclusive']
             lines += ['# FORKED FROM SESSION: ' + forked['session_id'] +
                       (' at ordinal ' + str(at) if at is not None else ' (fork point not recorded)'),
@@ -545,9 +563,12 @@ def render_codex(path, records=None) -> str:
     """
     uturn = 0
     o_lines = []
-    from sources import codex_history
-    history = codex_history.load(path) if records is None else None
+    from sources import codex, codex_history
+    # A side chat exports its own records only; the parent's prefix is named in the header.
+    history = (codex_history.export_scope(path, codex_history.load(path))
+               if records is None else None)
     rows = history['records'] if history is not None else records
+    side_parent = None
     multi = len({r['path'] for r in rows}) > 1
     # Records inherited from another session (a user fork's pre-fork prefix) are labelled on
     # every source line, so a reader never takes a parent thread's turns for this session's.
@@ -568,11 +589,19 @@ def render_codex(path, records=None) -> str:
             cwd = (p.get('cwd') or '')
             model = (p.get('model') or p.get('model_provider') or '')
             o_lines.append(f"[L{ln}] [SESSION_META] cwd={cwd} {ts}")
+            side_parent = (codex_history.side_chat_lineage(p) or {}).get('session_id') or side_parent
         elif t == 'response_item':
             pt = p.get('type')
             if pt == 'message':
                 role = p.get('role')
                 if role == 'developer':
+                    continue
+                if role == 'user' and codex._side_boundary(p):
+                    # Harness text, not a person: the reader already treats it as such.
+                    origin = f" from session {side_parent}" if side_parent else ''
+                    o_lines.append(f"[L{ln}]   ⚠ EVENT SIDE_CHAT_START: Codex opened this side chat"
+                                   f"{origin}. The parent's earlier history was handed to the model as"
+                                   f" reference only and is not part of this transcript. {ts}")
                     continue
                 if role == 'user':
                     injected, txt = _codex_user_parts(p.get('content'))
