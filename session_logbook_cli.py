@@ -1001,7 +1001,9 @@ def _observed_terminal(item: dict) -> str:
 
 
 def _codex_context(path, after_line=0, cursor_source_path=None, historical_terminal=False,
-                   records=None, issues=None, relations=None, first_turn=None, last_turns=None):
+                   records=None, issues=None, relations=None, first_turn=None, last_turns=None,
+                   scope=None):
+    """`scope` is codex_history.export_scope()'s answer for callers that pass `records`."""
     from sources import codex_history
     if records is None and (cursor_source_path or str(after_line).startswith('cx1:')):
         source, line = cursor_source_path, after_line
@@ -1013,7 +1015,8 @@ def _codex_context(path, after_line=0, cursor_source_path=None, historical_termi
         line = int(line)
         if line > 0:
             from sources import history_index
-            plan = history_index.plan(path, codex_history.resolve)
+            # A side chat's cursor is in its own records; the parent's prefix is not exported.
+            plan = codex_history.export_scope(path, history_index.plan(path, codex_history.resolve))
             source = str(Path(source).resolve())
             matches = [i for i, s in enumerate(plan['segments']) if s['path'] == source]
             if not matches:
@@ -1027,8 +1030,10 @@ def _codex_context(path, after_line=0, cursor_source_path=None, historical_termi
             return _codex_context(path, line, source, historical_terminal, records=selected,
                                   issues=plan['issues'],
                                   relations={s['path']: s.get('relation') for s in plan['segments']},
-                                  first_turn=first_turn, last_turns=last_turns)
-    history = codex_history.load(path) if records is None else None
+                                  first_turn=first_turn, last_turns=last_turns, scope=plan)
+    history = (codex_history.export_scope(path, codex_history.load(path))
+               if records is None else None)
+    scope = history if history is not None else scope
     rows = history['records'] if history is not None else records
     issues = history['issues'] if history is not None else (issues or [])
     changed = bool(cursor_source_path and Path(cursor_source_path).resolve() != Path(path).resolve())
@@ -1066,10 +1071,12 @@ def _codex_context(path, after_line=0, cursor_source_path=None, historical_termi
         {'path': source, 'session_id': (codex_source._read_session_meta(Path(source)) or {}).get('id'),
          'relation': relations.get(source), 'records': entries}
         for source, entries in source_segments.items()]}
+    side = (scope or {}).get('side_chat')
     header = [anchored_transcript.digest_header(Path(path).resolve(), 'codex',
-              source_files=codex_history.references(path, manifest)),
+              source_files=codex_history.references(path, manifest), scope=scope),
               '# SESSION_ID: ' + str(meta.get('id')), '# PROJECT: ' + str(meta.get('project_path') or ''),
               '# FORKED_FROM: ' + json.dumps(codex_history.fork_lineage(codex_source._read_session_meta(path))),
+              *(['# SIDE_CHAT_OF: ' + json.dumps(side)] if side else []),
               '# CONTEXT_COMPLETE: ' + str(not issues).lower(),
               '# CONTEXT_ISSUES: ' + json.dumps(issues),
               '# RETURNED_CONTENT: ' + ('yes' if body.strip() else 'no'),
@@ -1088,7 +1095,8 @@ def _codex_context(path, after_line=0, cursor_source_path=None, historical_termi
 def _observe_codex(path, args):
     from sources import codex_history, runtime_events
     from sources import history_index
-    plan = history_index.plan(path, codex_history.resolve)
+    # A side chat observes its own records; the parent's prefix is not part of it.
+    plan = codex_history.export_scope(path, history_index.plan(path, codex_history.resolve))
     codex_history.require_complete(plan)
     sid = session_metadata(path)['id']
     segments = [s for s in plan['segments'] if s['session_id'] == sid]
@@ -1148,7 +1156,8 @@ def _observe_codex(path, args):
                 break
             inherited.extend(history_index.window(prior))
         context_rows = inherited + context_rows
-    text = _codex_context(Path(segment['path']), records=context_rows, historical_terminal=True)
+    text = _codex_context(Path(segment['path']), records=context_rows, historical_terminal=True,
+                          scope=plan)
     result = {'source': 'codex', 'session_id': sid, 'transcript_path': segment['path'],
         'context_complete': True, 'history_issues': [],
         'history_cache': plan.get('cache', 'disabled'),

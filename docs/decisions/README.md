@@ -25,6 +25,9 @@ never seen the work can tell which record answers their question.
 
 ### Session identity — what counts as one conversation, and what counts as one turn
 
+- [`2026-12-10-codex-side-chat-export.md`](2026-12-10-codex-side-chat-export.md) — a Codex
+  side chat keeps its fork lineage and full reader history, but exports hold only its own
+  records and name the parent; its opening harness message is an event, not a turn.
 - [`2026-12-08-whole-window-reading.md`](2026-12-08-whole-window-reading.md) — a conversation
   saved as several files reads as one window in the reader, the exports, the handoff and CLI
   `context`; one classifier tags each row as copied, not carried over, or own. Records why the
