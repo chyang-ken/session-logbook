@@ -75,7 +75,9 @@ BACKUP_RETENTION_DAYS = 30  # backup retention in days; older backups are auto-c
 # 18: Antigravity recovers truncated text and recognizes explicit user turns.
 # 19: Antigravity returns to the original single-turn filtering metadata.
 # 20: record native user-fork evidence on cards, including Pi parent paths.
-CACHE_SCHEMA_VERSION = 20
+# 21: a Codex side chat's opening harness message is not a person's turn: it no longer
+#     sets the card's first message, previews or turn count.
+CACHE_SCHEMA_VERSION = 21
 # SCAN_CACHE_FILE is the legacy import path and also determines the SQLite cache path.
 SCAN_CACHE_FILE = Path.home() / ".session-logbook" / "scan-cache.json"
 # Legacy timestamped backups are pruned for backward compatibility. New backups are not
@@ -1913,7 +1915,9 @@ def handoff_text(jsonl_path: Path, reader: str = "web"):
                           "chars": len(markdown), "full_chars": len(markdown)}
     src, body = anchored_body(jsonl_path)
     label = _SOURCE_LABELS.get(src, src)
-    head_room = 300
+    # This reader gets no digest header, so a branch's pointer to its parent goes here.
+    pointer = _codex_branch_sentence(jsonl_path) if src == "codex" else ""
+    head_room = 300 + len(pointer)
     text, info = handoff.fit(body, HANDOFF_WEB_BUDGET - head_room, anchored=False)
     if info["mode"] == "full":
         # Dropping tool-output previews was enough; every message is still complete.
@@ -1922,9 +1926,20 @@ def handoff_text(jsonl_path: Path, reader: str = "web"):
     else:
         head = (f"# HANDOFF of a {label} agent session, shortened to fit a chat window. Read it, "
                 f"then continue the work it describes.\n")
+    if pointer:
+        head += f"# {pointer}\n"
     text = head + handoff.strip_anchors(text)
     info.update(chars=len(text), full_chars=len(markdown), budget=HANDOFF_WEB_BUDGET)
     return text, info
+
+
+def _codex_branch_sentence(jsonl_path: Path) -> str:
+    """The pointer from a Codex fork or side chat to its parent, or '' for any other session."""
+    if not (codex_source._read_session_meta(jsonl_path) or {}).get("history_base"):
+        return ""
+    from sources import codex_history
+    branch = codex_history.export_scope(jsonl_path, codex_history.load(jsonl_path)).get("branch")
+    return codex_history.branch_sentence(branch) if branch else ""
 
 
 def get_or_generate_brief(sid: str, jsonl_path: Path, transcript_text: str):
@@ -3540,8 +3555,11 @@ def _search_by_matching_lines(terms, entries, chains):
             if any(f in reread for f, _ in chain):
                 results[key] = _search_session(jsonl_path, terms, meta)
                 continue
+            # A branch's parent pages belong to the parent: search only this session's own.
+            own_id = (_codex_head_meta(jsonl_path) or {}).get("id")
             messages = [(f, number, role, text)
                         for f, last in chain
+                        if own_id is None or (_codex_head_meta(Path(f)) or {}).get("id") == own_id
                         for number, role, text in codex_hits.get(f, ())
                         if last is None or number <= last]
             results[key] = _search_codex_history(jsonl_path, terms, meta, messages=messages)

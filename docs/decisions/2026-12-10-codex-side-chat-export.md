@@ -1,111 +1,131 @@
-# 2026-12-10 — A Codex side chat exports as itself
+# 2026-12-10 — A Codex branch (user fork or side chat) is read as itself
+
+Amended 2026-12-11. The first version covered side-chat exports only. The amendment and the
+reason for it are recorded under "2026-12-11: one rule for both kinds of branch".
 
 ## Decision
 
-A Codex Desktop **side chat** is recognized by one native marker,
-`session_meta.attached_thread: true`, in `codex_history.side_chat_lineage`. Its lineage is
-unchanged: it is still reported through `fork_lineage` / `forked_from`, and its effective
-history (`resolve` / `load`) still starts with the parent's prefix, which the reader uses to
-show the shared context and jump past it.
+**A Codex user fork and a Codex Desktop side chat are one kind of session: a branch.**
+Both are a new session that Codex started from a point inside another one. Everything before
+that point belongs to the parent.
 
-What changes is what an **export** presents. `codex_history.export_scope` is the one place
-that narrows a history for export. For a side chat it keeps only the segments that belong
-to the side chat's own session ID and names the parent instead. Every export goes through it:
-the Markdown copy, the anchored download, both handoffs, and the Agent CLI's `context`,
-`follow` and `observe`. For every other Session it returns the history unchanged.
+`codex_history.branch_lineage` recognizes a branch. Its answer is `fork_lineage`'s, so a
+sub-agent is never a branch, plus a `kind`: `side_chat` when `session_meta.attached_thread`
+is true, otherwise `fork`. The difference between the two kinds is the wording, plus the side
+chat's opening harness message.
 
-- **The parent's prefix is left out, and named.** Each header says whose side chat this is and
-  where it branched. The anchored header lists the parent file and line range it left out
-  (`# PARENT HISTORY NOT INCLUDED`). The CLI adds `# SIDE_CHAT_OF:` beside the existing
-  `# FORKED_FROM:`. The Markdown copy says the same in a sentence.
-- **Codex's opening message is an event.** The harness writes a user-role message
-  ("Side conversation boundary. Everything before this boundary is inherited history...
-  reference context only"). `codex._side_boundary` already recognized it for the reader,
-  which shows it as a system row. The exports now agree: an anchored `⚠ EVENT SIDE_CHAT_START`
-  line keeping its `[L#]`, a short `## SYSTEM` block in Markdown, never a `[U#]` or `## USER`.
-- **Completeness is judged on what is printed.** If the parent prefix cannot be found or
-  verified on this machine, that issue concerns only records the export leaves out. It moves
-  to `parent_history.issues` and the header shows it (`# PARENT HISTORY NOT FOUND HERE`). The
-  side chat then exports complete. Two conditions must both hold. The issue must be raised on
-  the side chat's opening page. That page's first ordinal must equal the recorded branch point,
-  which proves none of the side chat's own records are missing. Otherwise the issue stays,
-  and the export stays incomplete.
+`codex_history.export_scope` is the one place that separates a branch's own records from the
+parent's part:
+
+- **The reader keeps the parent's part.** The effective history (`resolve` / `load`), fork
+  lineage, the branch family view and the reader's jump to the branch point are unchanged.
+  The reader labels the inherited turns and opens past them.
+- **Exports hold the branch's own records and point at the parent.** This covers the
+  Markdown copy, the anchored download, both handoffs, and CLI `context`, `follow` and
+  `observe`. The pointer is the parent's session ID plus one sentence
+  (`codex_history.branch_sentence`), shared by every surface. The anchored header also lists
+  the parent file and lines it left out (`# PARENT HISTORY NOT INCLUDED`). The CLI adds
+  `# BRANCH_OF:` beside the unchanged `# FORKED_FROM:`.
+- **Search finds a branch by its own words.** `iter_messages`, which the CLI and the
+  dashboard's whole-file path use, reads the scoped history. The dashboard's fast path keeps
+  only the pages whose session ID is the branch's own. Words said only before the branch
+  point therefore find the parent alone. The search-text sidecars stay a superset, so their
+  format is unchanged.
+- **Completeness is the branch's own.** An issue that concerns only the parent's part moves
+  to `parent_history.issues`, and every surface that reports completeness reads the scoped
+  answer: exports, the reader (`context_complete`) and `locate`. Two conditions must both
+  hold for the move. The issue must be raised on the branch's opening page, and that page's
+  first ordinal must equal the recorded branch point, which proves none of the branch's own
+  records are missing. A branch whose parent is not on this machine is then complete. The
+  reader says the parent is not here instead of "Conversation history is incomplete".
+- **A side chat's opening message is not a person's turn.** Codex writes a user-role
+  harness message ("Side conversation boundary … reference context only"). It is an anchored
+  `⚠ EVENT SIDE_CHAT_START` line and a Markdown `## SYSTEM` block. It is never a `[U#]`, a
+  card's first message, a preview, part of the turn count, or a search hit
+  (`codex._side_boundary`, as the reader already did).
 
 ## What Codex writes
 
 Observed on Codex Desktop clients 0.173 to 0.177:
 
-- `session_meta` carries `forked_from_id`, `forked_from_ordinal_exclusive`, a `history_base`
-  into the parent's rollout file (thread ID or physical page alias, end ordinal, end byte), and
-  `attached_thread: true`. A plain user fork carries the same fork fields without
-  `attached_thread`, and has no boundary message.
-- The side chat's own ordinals continue from the branch point. The parent's records are not
-  copied into the side chat's file.
-- The first own message is the harness boundary, with
+- A user fork's `session_meta` carries `forked_from_id`, `forked_from_ordinal_exclusive` and
+  a `history_base` into the parent's rollout (thread ID or physical page alias, end ordinal,
+  end byte). Its own file holds only records from the branch point on.
+- A side chat carries exactly the same fields, plus `attached_thread: true`. Its first own
+  message is the harness boundary, with
   `internal_chat_message_metadata_passthrough.turn_id = "auto-compact-1"` and
-  `content_item_kinds = ["unknown"]`. Its text names the parent thread ID.
+  `content_item_kinds = ["unknown"]`; its text names the parent thread ID.
+
+## 2026-12-11: one rule for both kinds of branch
+
+The first version treated a side chat as special and left user forks on the 2026-09-20 rule:
+an export printed the inherited prefix, labelled `INHERITED` on every record. The maintainer
+pointed out that the data shows no real difference between the two, so the product model
+should have one concept. Splitting them would also leave the side-chat problems in place
+for forks.
+
+The 2026-12-07 fork work (branch family, the reader's jump to the branch point, the card's
+parent) had already unified the two for reading. Exports, search, card previews and the
+completeness flag had not been touched since 2026-09-20. This amendment brings them onto
+the same rule.
+
+The maintainer settled the remaining question. The parent's part does not go into a
+branch's export. A pointer to the parent and one sentence saying so take its place.
 
 ## Rationale
 
-Before this change a side chat was read exactly like a user fork. Every export walked the
-parent's prefix first. Because that made the history two files, it also printed a
-`[SOURCE …]` line before every record, including records that render nothing. Measured on all
-11 side chats on one maintainer machine:
+Measured on one maintainer machine, which holds 11 side chats and 1 user fork:
 
-- For the five whose parent resolved, the parent's prefix was 413 to 2,411 records ahead of a
-  side chat of 53 to 1,498 lines. `[U1]` was the parent's first message. The anchored download
-  of one ran to 487 KB with 1,909 `[SOURCE …]` lines; it is now 4 KB with none. The web
-  handoff of another kept the parent's first turn (the handoff never drops the first turn) and
-  condensed the side chat's own questions to fit.
+- For the five side chats whose parent resolved, the parent's part was 413 to 2,411 records
+  ahead of 53 to 1,498 lines of the side chat. `[U1]` was the parent's first message. The
+  anchored download of one ran to 487 KB with 1,909 `[SOURCE …]` lines; it is now 4 KB with
+  none. The web handoff of another kept the parent's first turn (the handoff never drops the
+  first turn) and condensed the side chat's own questions to fit.
 - For the six whose parent's page could not be verified, the export held only the side chat
-  but marked it incomplete, made `observe` refuse it, and made the boundary message `[U1]`.
+  but marked it incomplete. `observe` refused it, and the boundary message was `[U1]`.
+- The card of every side chat showed the boundary text as its first message.
 
-Codex's own boundary tells the model the prefix is reference only and "not your current
-task". A copy or a handoff that leads with it misleads the next reader the same way. A side
-chat is also opened mostly for a quick question beside a long thread, so the prefix is usually
-most of the text.
+Codex's own boundary tells the model the inherited part is reference only and "not your
+current task". A copy or handoff that leads with it misleads the next reader the same way.
+For a user fork, the inherited part is the parent's work up to the moment of forking. It
+belongs to the parent. Reading it twice, once in the parent and once in every fork, is what
+the pointer avoids.
 
 ## Alternatives & why rejected
 
-1. **Keep the prefix and label it (the user-fork behaviour).** It was already labelled
-   `INHERITED` record by record, and that is what produced the copies above. A label does not
-   stop a handoff from spending its budget on the parent.
+1. **Keep the parent's part in exports and label it (the 2026-09-20 rule).** That is what
+   produced the copies above. A label does not stop a handoff from spending its budget on
+   the parent.
 2. **Include a condensed parent (for example its last exchange before the branch).** Partial
    parent context reads as complete and becomes a second account of what the parent said. The
-   parent is one command away (`context <parent>`), and the header names it.
-3. **Change `resolve()` so a side chat's history never contains the prefix.** That would break
-   the reader's fork navigation and family tree. It would also change fingerprints, the history
-   index and cached card fields, forcing a cold rescan, for something only exports need.
-4. **Make it a toggle.** No reader has asked for the prefix in an export. A switch would add a
-   mode to every export route and CLI command.
+   parent is one ID away; the pointer names it.
+3. **Change `resolve()` so a branch's history never contains the parent's part.** That would
+   break the reader's branch navigation and family tree. It would also change fingerprints,
+   the history index and the cached lineage fields, all for surfaces that only need a view of
+   the same history.
+4. **Treat side chats specially and leave forks alone (the first version).** The data gives no
+   reason to. A second concept that differs only in the wording of one line is a cost to every
+   reader of the code and of the product.
 
 ## Not changed here
 
-- The reader, cards and search still see the full effective history. A card's first-message
-  preview can still show the boundary text, and a search for words only in the parent can
-  still list the side chat. Both are tracked as follow-ups; neither is an export.
-- `locate` and the reader's `context_complete` still describe the full effective history,
-  prefix included. For a side chat whose parent cannot be found here they say incomplete,
-  while the exports say complete about what they print. Both statements are true of what
-  each one covers; aligning the wording is a follow-up.
-- `[U#]` on side chats now starts at the person's first side-chat message. `[L#]` anchors do
-  not move. No cached value changes, so no schema version is bumped.
+- Claude Code and Pi have their own fork mechanics (copied records in a new file; branches
+  inside one file). They are outside this record.
+- `[U#]` on branches now starts at the person's first message in the branch. `[L#]` anchors
+  do not move. The card metadata schema was bumped once (`CACHE_SCHEMA_VERSION` 21) for the
+  side chat's first message and turn count.
 
 ## Evidence
 
-- `tests/test_codex_side_chat.py` is a synthetic parent, side chat, user fork and paged side
-  chat. It runs every export surface with the history index off and on, and asserts that the
-  index path really ran. A deliberate break of each piece is caught: the scope, the anchored
-  and Markdown boundary rows, the issue move, the start proof, the CLI cursor branch, the CLI
-  load branch, `observe` and the digest header lines.
-- Differential check against `origin/staging`, run on the maintainer's real library. It covered
-  ten surfaces (Markdown, anchored, handoff web/local, CLI `context`, `--handoff`,
-  `--last-turns`, `follow`, `observe`, `evidence`) on six non-side-chat Sessions: a plain user
-  fork, a sub-agent thread, two multi-page Sessions and two single-file Sessions. Both builds
-  were byte-identical, with the history index off and with a warm index. Before and after
-  tables for the 11 side chats are kept in the main checkout's `_private/`, because they
-  contain real Session data.
-
-## Commit
-
-Filled in on merge.
+- `tests/test_codex_branch_sessions.py` covers a synthetic parent with a side chat and a user
+  fork. It runs every export surface with the history index off and on and asserts that the
+  index path ran. It also covers the reader, card previews, search, an unreachable parent, an
+  unproven start, a paged branch, and sessions that are not branches.
+- `tests/test_search_contract.py` adds a trunk with a fork and a side chat. The fast,
+  whole-file and raw-prefilter paths agree on every row.
+- A deliberate break of each piece is caught (run with `python3 -B`).
+- A differential check against staging was run on the maintainer's real library. It covered
+  ten export surfaces on non-branch Sessions: a sub-agent, two multi-page and two single-file
+  Sessions. Output was byte-identical with the history index off and with a warm index.
+  Before and after tables for the branches are kept in the main checkout's `_private/`,
+  because they contain real Session data.

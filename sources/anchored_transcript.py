@@ -170,14 +170,14 @@ def digest_header(jsonl_path, source="claude", source_files=None, scope=None) ->
     ]
     if source == 'codex':
         from sources import codex, codex_history
-        # `scope` is export_scope()'s answer when the caller already has it; a side chat
-        # lists only its own files here and names the parent's separately below.
+        # `scope` is export_scope()'s answer when the caller already has it; a branch (fork
+        # or side chat) lists only its own files here and points at the parent below.
         if scope is None and source_files is None:
             scope = codex_history.export_scope(jsonl_path, codex_history.load(jsonl_path))
         if source_files is None:
             source_files = codex_history.references(jsonl_path, scope)
         files = source_files
-        side = (scope or {}).get('side_chat')
+        branch = (scope or {}).get('branch')
         lines = [line.replace('SOURCE (full, authoritative)', 'ENTRY SOURCE (one physical segment)')
                  .replace('line <n> in the SOURCE jsonl above', 'line <n> in the accompanying SOURCE file')
                  .replace('open that file at the cited [L#] line.', 'open the accompanying SOURCE file at [L#].') for line in lines]
@@ -186,13 +186,13 @@ def digest_header(jsonl_path, source="claude", source_files=None, scope=None) ->
         lines += ['# A source file path is not the stable Session ID; inherited sources belong to their own session.']
         meta = codex._read_session_meta(jsonl_path)
         forked = codex_history.fork_lineage(meta)
-        if side:
-            at = side['ordinal_exclusive']
+        if branch:
+            at = branch['ordinal_exclusive']
             parent = scope['parent_history']
-            lines += ['# SIDE CHAT OF SESSION: ' + side['session_id'] +
-                      (' at ordinal ' + str(at) if at is not None else ' (branch point not recorded)'),
-                      "# Codex handed this side chat the parent's earlier history as reference only.",
-                      '# That history is NOT included below; read the parent session itself if it is needed.']
+            lines += ['# FORKED FROM SESSION: ' + branch['session_id'] +
+                      (' at ordinal ' + str(at) if at is not None else ' (fork point not recorded)') +
+                      (' (Codex side chat)' if branch['kind'] == 'side_chat' else ''),
+                      '# ' + codex_history.branch_sentence(branch)]
             lines += [f"# PARENT HISTORY NOT INCLUDED: {f['path']} L{f['first_line']}-L{f['last_line']}"
                       f" (session {f['session_id']})" for f in parent['files']]
             lines += ['# PARENT HISTORY NOT FOUND HERE: ' + json.dumps(issue, sort_keys=True)
@@ -564,7 +564,7 @@ def render_codex(path, records=None) -> str:
     uturn = 0
     o_lines = []
     from sources import codex, codex_history
-    # A side chat exports its own records only; the parent's prefix is named in the header.
+    # A branch (fork or side chat) exports its own records only; the header points at the parent.
     history = (codex_history.export_scope(path, codex_history.load(path))
                if records is None else None)
     rows = history['records'] if history is not None else records
@@ -589,7 +589,7 @@ def render_codex(path, records=None) -> str:
             cwd = (p.get('cwd') or '')
             model = (p.get('model') or p.get('model_provider') or '')
             o_lines.append(f"[L{ln}] [SESSION_META] cwd={cwd} {ts}")
-            side_parent = (codex_history.side_chat_lineage(p) or {}).get('session_id') or side_parent
+            side_parent = (codex_history.fork_lineage(p) or {}).get('session_id') or side_parent
         elif t == 'response_item':
             pt = p.get('type')
             if pt == 'message':
