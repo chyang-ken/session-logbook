@@ -230,6 +230,14 @@ def plan(path, resolver):
             connection.close()
 
 
+# Targets segment_paths found incomplete, by resolved path: (their session ids, the
+# signatures of those sessions' files then). An incomplete history is not stored, so without
+# this every search page would resolve the whole chain again - about a second for one real
+# session whose parent history cannot be verified. While none of those files changed, the
+# answer is the same.
+_incomplete = {}
+
+
 def segment_paths(paths, resolver):
     """Map each target to [(physical file, last effective line)] in history order, or None.
 
@@ -249,9 +257,25 @@ def segment_paths(paths, resolver):
         catalogue = catalog(connection)
         result = {}
         for path in paths:
-            value = _plan(connection, Path(path).resolve(), resolver, catalogue)
-            result[path] = ([(s['path'], s['coordinates'][-1][0]) for s in value['segments']]
-                            if value['complete'] and value['segments'] else None)
+            target = str(Path(path).resolve())
+            known = _incomplete.get(target)
+            if known is not None and relevant(catalogue, known[0]) == known[1]:
+                result[path] = None
+                continue
+            value = _plan(connection, Path(target), resolver, catalogue)
+            if value['complete'] and value['segments']:
+                result[path] = [(s['path'], s['coordinates'][-1][0]) for s in value['segments']]
+                _incomplete.pop(target, None)
+                continue
+            result[path] = None
+            ids = {s['session_id'] for s in value['segments'] if s.get('session_id')}
+            inventory = relevant(catalogue, ids)
+            # Remembered only when the target's own file is among those watched; a history
+            # that changed while it was read is asked again next time.
+            if target in inventory:
+                if len(_incomplete) > 1000:
+                    _incomplete.clear()
+                _incomplete[target] = (ids, inventory)
         return result
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError):
         return None

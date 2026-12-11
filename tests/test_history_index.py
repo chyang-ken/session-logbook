@@ -47,6 +47,34 @@ class IndexTests(fixtures.HistoryTests):
         self.assertEqual(code, 0, err)
         self.assertEqual(json.loads(text)['native']['events'], [])
 
+    def test_an_incomplete_history_is_not_resolved_again_until_its_files_change(self):
+        # Search plans the same histories on every page. An incomplete one is not stored, so
+        # its verdict is remembered while the files of its sessions are unchanged.
+        old, middle, latest = self.chain()
+        history_index._incomplete.clear()
+        self.addCleanup(history_index._incomplete.clear)
+        contents = middle.read_bytes()
+        middle.unlink()
+        self.assertEqual(history_index.segment_paths([latest], codex_history.resolve), {latest: None})
+        with patch.object(codex_history, 'resolve', side_effect=AssertionError('resolved again')) as again:
+            self.assertEqual(history_index.segment_paths([latest], again), {latest: None})
+        # The missing page comes back: the history is complete again, and is found so.
+        middle.write_bytes(contents)
+        found = history_index.segment_paths([latest], codex_history.resolve)[latest]
+        self.assertEqual([Path(f).name for f, _ in found], [old.name, middle.name, latest.name])
+        self.assertNotIn(str(latest.resolve()), history_index._incomplete)
+        # A target whose own file grows is asked again too.
+        middle.unlink()
+        history_index.segment_paths([latest], codex_history.resolve)
+        with latest.open('a') as stream:
+            stream.write('\n')
+        calls = []
+        def counting(target):
+            calls.append(target)
+            return codex_history.resolve(target)
+        history_index.segment_paths([latest], counting)
+        self.assertEqual(len(calls), 1)
+
     def test_mutation_missing_partial_and_cache_corruption(self):
         old, middle, latest = self.chain()
         self.plan(latest)
