@@ -6,7 +6,6 @@ to message_nodes.row_id; follow returns a full snapshot because branches can cha
 """
 import json
 from sources.activity import activity_fields
-from sources import markdown_plain
 import hashlib
 import os
 import sqlite3
@@ -266,24 +265,3 @@ def read_evidence(path, line, context=1, max_chars=12000):
             raw = raw[:max_chars] + ' [truncated]'
         out.append(f'[N{row["row_id"]}] {raw}')
     return '\n'.join(out)
-
-
-def search(path, terms, role='any'):
-    meta, chain = read_session(path)
-    found, snippets = set(), []
-    for node in chain:
-        message_role, text = message_text(node)
-        if not message_role or (role != 'any' and role != message_role):
-            continue
-        hay = markdown_plain.Text(text)
-        hits = [t for t in terms if hay.has(t)]
-        found.update(hits)
-        if hits and len(snippets) < 3:
-            # The text as written, unless Markdown split every hit apart there.
-            written = [hay.lower.find(t) for t in hits if t in hay.lower]
-            shown = text if written else hay.plain
-            first = min(written) if written else min(hay.find(t)[1] for t in hits)
-            start = max(0, first - 60)
-            snippets.append({'role': message_role, 'line': node['row_id'], 'anchor_kind': 'N',
-                             'text': shown[start:start+320], 'term': hits[0]})
-    return found, snippets

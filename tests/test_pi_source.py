@@ -94,9 +94,9 @@ class PiTests(unittest.TestCase):
 
     def test_active_branch_search_excludes_tools_thinking_injection(self):
         for term in ("abandoned-only", "private-reasoning-only", "tool-only", "injected-only", "synthetic-binary-only"):
-            self.assertEqual(pi.search(self.path, [term]), [], term)
+            self.assertEqual(server._search_session(self.path, [term]), [], term)
             self.assertEqual(cli.search_sessions(term, source="pi"), [], term)
-        self.assertTrue(pi.search(self.path, ["orchard", "harvest"]))
+        self.assertTrue(server._search_session(self.path, ["orchard", "harvest"]))
         self.assertEqual(len(cli.search_sessions("harvest", source="pi", role="user")), 1)
         self.assertEqual(cli.search_sessions("review", source="pi", role="user"), [])
 
@@ -130,7 +130,7 @@ class PiTests(unittest.TestCase):
                      "message": {"role": "assistant", "content": "new branch reply"}})
         self.assertEqual(pi.extract_metadata(self.path)["user_turn_count"], 1)
         self.assertTrue(pi.extract_metadata(self.path)["single_turn"])
-        self.assertEqual(pi.search(self.path, ["harvest"]), [])
+        self.assertEqual(server._search_session(self.path, ["harvest"]), [])
         with self.path.open("a") as handle:
             handle.write('{"type":')
         self.assertIn("new branch reply", anchored_transcript.render_pi(self.path))

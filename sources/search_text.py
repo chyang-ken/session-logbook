@@ -70,34 +70,45 @@ stats = {"indexed": 0, "unindexed": 0, "refresh_seconds": 0.0, "refresh_bytes": 
 
 # ---------- what a matcher can match ----------
 
-def message_text(d):
-    """The message text the Claude / Antigravity / Kimi matcher reads from one record.
+def message_of(d):
+    """(role, text) of the message one record holds, or (None, '') when it holds none.
 
-    `d` is a record already passed through normalize_record. Queue entries are handled
-    by the caller before this is asked. server._search_session uses this same function,
-    so the matcher and the sidecar cannot disagree about which field holds the text.
+    The one answer to "what can search match in this record", for every record format
+    a Claude, Codex, Antigravity or Kimi file holds: the dashboard, the Agent CLI and the
+    search-text sidecars all ask it (through sources/search_engine.py). Roles: "user",
+    "assistant", and "peer" for a message relayed from a Project teammate. `d` is a record
+    already passed through normalize_record; queue entries are the engine's to handle.
     """
     relay = claude_events.project_relay_words(d)
     if relay:
-        return relay
+        return "peer", relay
     t = d.get("type")
     if t == "user":
-        return human_turn_words(d)
+        text = human_turn_words(d)
+        return ("user", text) if text else (None, "")
     if t == "assistant":
-        return assistant_search_words(d.get("message", {}).get("content"))
+        text = assistant_search_words(d.get("message", {}).get("content"))
+        return ("assistant", text) if text else (None, "")
     if t == "response_item":
         # Codex row: extract message.role=user/assistant text and search it too
         p = d.get("payload") or {}
         if p.get("type") == "message" and p.get("role") in ("user", "assistant"):
-            return codex_source._extract_text_from_message_content(p.get("content"))
-        return ""
+            text = codex_source._extract_text_from_message_content(p.get("content"))
+            return (p["role"], text) if text else (None, "")
+        return None, ""
     if t in ("USER_INPUT", "PLANNER_RESPONSE"):
         # Antigravity row: extract user/assistant text and search it too
-        return ag_source.search_text_from_line(d)
+        text = ag_source.search_text_from_line(d)
+        return ("user" if t == "USER_INPUT" else "assistant", text) if text else (None, "")
     if t in ("context.append_message", "context.append_loop_event"):
         # Kimi row: appended user message / assistant text part
-        return kimi_source.search_text_from_line(d)
-    return ""
+        return kimi_source.message_role_from_line(d)
+    return None, ""
+
+
+def message_text(d):
+    """The text of message_of(d): what the search-text sidecar stores for one record."""
+    return message_of(d)[1]
 
 
 def generic_line_texts(line):

@@ -22,7 +22,7 @@ from unittest import mock
 
 import server
 import session_logbook_cli as cli
-from sources import antigravity, codex, devin, kimi, pi
+from sources import antigravity, codex, devin, kimi, pi, search_engine
 
 FIXTURES = Path(__file__).parent / "fixtures"
 ALPHA = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
@@ -241,7 +241,7 @@ class SearchShortcutTests(unittest.TestCase):
 
     def test_lines_without_a_term_are_not_parsed(self):
         admits = cli.line_prefilter(["ledger"])
-        with mock.patch.object(cli, "_message_from_row", wraps=cli._message_from_row) as parsed:
+        with mock.patch.object(search_engine, "message_of", wraps=search_engine.message_of) as parsed:
             fast = list(cli.iter_messages(self.alpha, "claude", admits))
         self.assertEqual(parsed.call_count, 2)  # the user and assistant lines that say it
         slow = list(cli.iter_messages(self.alpha, "claude"))
@@ -297,11 +297,11 @@ class SearchShortcutTests(unittest.TestCase):
         plain_file = _write_jsonl(self.alpha.parent / f"{delta}.jsonl",
                                   _claude_rows(delta, "/Users/alice/alpha-app", "a refactor plan", 22))
         full_test = {}
-        real = cli.iter_messages
+        real = search_engine.messages
 
-        def spy(p, source, admits=None):
+        def spy(p, source, admits=None, **kwargs):
             full_test[str(p)] = admits is not None and admits('{"text": "**re**factor"}')
-            return real(p, source, admits)
+            return real(p, source, admits=admits, **kwargs)
 
         real_job = server._rg_split_job
 
@@ -311,7 +311,7 @@ class SearchShortcutTests(unittest.TestCase):
             job.result(wait=True)
             return job
 
-        with mock.patch.object(cli, "iter_messages", side_effect=spy), \
+        with mock.patch.object(search_engine, "messages", side_effect=spy), \
                 mock.patch.object(server, "_rg_split_job", side_effect=finished_job) as scan:
             hits = self.search("refactor")
         self.assertEqual(sorted(h["id"] for h in hits), sorted([gamma, delta]))
@@ -325,7 +325,7 @@ class SearchShortcutTests(unittest.TestCase):
         pending = mock.Mock(PENDING=server.RipgrepFiles.PENDING)
         pending.result.return_value = server.RipgrepFiles.PENDING
         full_test.clear()
-        with mock.patch.object(cli, "iter_messages", side_effect=spy), \
+        with mock.patch.object(search_engine, "messages", side_effect=spy), \
                 mock.patch.object(server, "_rg_split_job", return_value=pending):
             self.assertEqual(self.search("refactor"), hits)
         self.assertTrue(full_test[str(plain_file)])
@@ -336,19 +336,19 @@ class SearchShortcutTests(unittest.TestCase):
         # indexing"). The file is read once more; if it fails again the search goes on
         # without it and says which file it skipped, instead of failing outright.
         expected = self.search("ledger rollback")
-        real = cli.iter_messages
+        real = search_engine.messages
         failures = {str(self.alpha): 1}
 
-        def flaky(path, source, admits=None):
+        def flaky(path, source, **kwargs):
             if failures.get(str(path), 0) > 0:
                 failures[str(path)] -= 1
                 raise ValueError("Claude source changed during indexing; retry the read")
-            return real(path, source, admits)
+            return real(path, source, **kwargs)
 
-        with mock.patch.object(cli, "iter_messages", side_effect=flaky):
+        with mock.patch.object(search_engine, "messages", side_effect=flaky):
             self.assertEqual(self.search("ledger rollback"), expected)
         failures[str(self.alpha)] = 2
-        with mock.patch.object(cli, "iter_messages", side_effect=flaky), \
+        with mock.patch.object(search_engine, "messages", side_effect=flaky), \
                 mock.patch("sys.stderr") as stderr:
             hits = self.search("ledger rollback")
         self.assertEqual([h["id"] for h in hits], [h["id"] for h in expected if h["id"] != ALPHA])

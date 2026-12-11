@@ -24,7 +24,7 @@ from typing import Iterable, Optional
 import server
 from sources.activity import activity_time
 from sources import anchored_transcript, session_identity, codex_history, claude_history
-from sources import handoff, markdown_plain
+from sources import handoff, markdown_plain, search_engine, search_text
 from sources import antigravity as ag_source
 from sources import claude_events
 from sources.claude_text import (assistant_search_words, human_turn_words, matches_project_id,
@@ -229,88 +229,20 @@ def iter_session_paths(
 
 
 def _message_from_row(row: dict, source: str) -> tuple[Optional[str], str]:
-    if source == "kimi":
-        return kimi_source.message_role_from_line(row)
-
-    if source == "claude":
-        row = server.normalize_record(row)
-        relay = claude_events.project_relay_words(row)
-        if relay:
-            return "peer", relay
-        if row.get("isMeta"):
-            return None, ""
-        kind = row.get("type")
-        if kind == "user":
-            # The record-level rule, not a reading of the content alone: a compaction
-            # summary or a harness note is not something the person said.
-            return "user", human_turn_words(row)
-        if kind == "assistant":
-            return "assistant", assistant_search_words((row.get("message") or {}).get("content"))
-        return None, ""
-
-    if row.get("type") != "response_item":
-        return None, ""
-    payload = row.get("payload") or {}
-    if payload.get("type") != "message":
-        return None, ""
-    role = payload.get("role")
-    if role not in {"user", "assistant"}:
-        return None, ""
-    return role, codex_source._extract_text_from_message_content(payload.get("content"))
+    """(role, text) of one record: search_text.message_of, the one per-record rule."""
+    return search_text.message_of(server.normalize_record(row))
 
 
 def iter_messages(path, source, admits=None):
-    """Yield (line, role, text) for every message a search can match in one file.
+    """(line, role, text) for every message a search can match in one file.
 
-    ``admits``, when given, is a ``line_prefilter``. A Claude or Kimi line it rejects is
-    not parsed: its message text, and any queue text it carries, cannot contain a term
-    either, so it could neither add a term nor a snippet. Line numbers are unchanged.
+    A thin view of search_engine.messages, the one implementation the dashboard uses too:
+    Claude's queue entries that nothing shows being handed over come last, under their own
+    role; Antigravity yields its live history only. ``admits``, when given, is a
+    ``line_prefilter``; a Claude or Kimi line it rejects is not parsed.
     """
-    if source == "pi":
-        yield from pi_source.iter_messages(path)
-        return
-    if source == "antigravity":
-        # Live history only: a rewound branch must not answer a search.
-        yield from ag_source.iter_messages(path)
-        return
-    if source == "devin":
-        _, chain = devin_source.read_session(path)
-        for node in chain:
-            yield node["row_id"], *devin_source.message_text(node)
-        return
-    # Text a person typed into Claude's queue is searchable, under its own role, but only
-    # when nothing in the file shows it being handed over - otherwise the delivered record
-    # is the one hit and the queue entry would double it. Whether a delivery exists is a
-    # fact about the whole file, so these few entries come out after the ordinary stream.
-    queued, delivered = {}, {}
-    with open(path, "r", encoding="utf-8", errors="replace") as handle:
-        for line_number, raw in enumerate(handle, 1):
-            if admits is not None and not admits(raw):
-                continue
-            try:
-                row = json.loads(raw)
-            except ValueError:
-                continue
-            if not isinstance(row, dict):
-                # A line that parses to a bare number or list is not a record; skip it
-                # instead of letting one damaged line end the whole search.
-                continue
-            if source == "claude":
-                normalized = server.normalize_record(row)
-                handed_over = claude_events.delivered_text(normalized)
-                if handed_over is not None:
-                    delivered[handed_over] = delivered.get(handed_over, 0) + 1
-                entry = claude_events.enqueued_text(normalized)
-                if entry is not None:
-                    if claude_events.is_queued_human_text(entry):
-                        queued.setdefault(entry, []).append(line_number)
-                    continue
-            yield line_number, *_message_from_row(row, source)
-    unconfirmed = set(claude_events.confirmed_queue_entries(queued, delivered))
-    for text, line_numbers in queued.items():
-        for line_number in line_numbers:
-            if line_number not in unconfirmed:
-                yield line_number, claude_events.QUEUED_INPUT_ROLE, project_wake_words(text).strip()
+    for message in search_engine.messages(Path(path), source, admits=admits):
+        yield message.line, message.role, message.text
 
 
 # CJK text is case-stable, so a Chinese or Japanese query skips lowercasing every line.
@@ -328,6 +260,23 @@ def line_prefilter(terms):
     if any(c in term for term in terms for c in '"\\\n\r\t'):
         return None
     return markdown_plain.line_test(terms)
+
+
+def _cli_snippet(source):
+    """How the CLI shows one message's hit (search_engine.scan formatter): the earliest
+    hit, as written when it is written out, with 90 characters before and 260 after, and
+    the line anchor an agent cites."""
+    def snippet(message, text, hits):
+        shown, first = search_engine.first_written(text, hits)
+        start = max(0, first - 90)
+        end = min(len(shown), first + 260)
+        excerpt = re.sub(r"\s+", " ", shown[start:end]).strip()
+        return [{
+            "role": message.role, "line": message.line, "source_path": message.path,
+            "anchor_kind": "N" if source == "devin" else "L",
+            "text": ("…" if start else "") + excerpt + ("…" if end < len(shown) else ""),
+        }]
+    return snippet
 
 
 def _read_twice(read, path):
@@ -611,37 +560,9 @@ def search_sessions(
 
         def scan(item=item, path=path, file_admits=file_admits):
             """(terms found, snippets) in this file's messages, read from the start."""
-            hit_terms, hit_snippets = set(), []
-            resolved = str(path.resolve())
-            messages = (codex_history.iter_messages(path) if item['source'] == 'codex' else
-                        ((resolved, line, role, text)
-                         for line, role, text in iter_messages(path, item['source'], file_admits)))
-            for evidence_path, line_number, message_role, text in messages:
-                if not text or message_role is None:
-                    continue
-                if role != "any" and role != message_role:
-                    continue
-                hay = markdown_plain.Text(text)
-                line_terms = [term for term in terms if hay.has(term)]
-                hit_terms.update(line_terms)
-                if line_terms and len(hit_snippets) < 3:
-                    # The text as written, unless no term is in it as written: then the
-                    # text without Markdown syntax, where the split term is whole.
-                    written = [hay.lower.find(term) for term in line_terms if term in hay.lower]
-                    if written:
-                        shown, first = text, min(written)
-                    else:
-                        shown = hay.plain
-                        first = min(hay.find(term)[1] for term in line_terms)
-                    start = max(0, first - 90)
-                    end = min(len(shown), first + 260)
-                    excerpt = re.sub(r"\s+", " ", shown[start:end]).strip()
-                    hit_snippets.append({
-                        "role": message_role, "line": line_number, "source_path": evidence_path,
-                        "anchor_kind": "N" if item["source"] == "devin" else "L",
-                        "text": ("…" if start else "") + excerpt + ("…" if end < len(shown) else ""),
-                    })
-            return hit_terms, hit_snippets
+            stream = search_engine.messages(path, item['source'], admits=file_admits)
+            return search_engine.scan(terms, stream, _cli_snippet(item['source']),
+                                      roles=None if role == "any" else {role})
 
         scanned_messages = _read_twice(scan, path)
         if scanned_messages is None:
