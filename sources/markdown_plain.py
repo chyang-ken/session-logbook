@@ -176,14 +176,9 @@ def raw_pattern(term):
     return GAP.join(_raw_char(c) for c in term)
 
 
-# split_pattern() grows with the square of the term's length; past this a caller treats
-# every file as possibly holding a split term. 64 keeps a pasted session id (36) inside: its
-# pattern is about 20 KB, and ripgrep runs it over 2.6 GB in under a second.
-SPLIT_PATTERN_MAX = 64
-
-
 def can_split(term):
-    """Whether Markdown syntax can split `term` so that only plain() text holds it.
+    """Whether Markdown syntax can split `term` so that only plain() text holds it (else
+    only the as-written spellings need testing).
 
     A one-character term cannot be split, and a term holding a character plain() always
     removes can never be in plain() text, so either matches only as written.
@@ -191,30 +186,14 @@ def can_split(term):
     return len(term) > 1 and not any(c in DROPPED for c in term)
 
 
-def split_pattern(term):
-    """A raw-line regex for `term` with at least one non-empty gap, or None if too long.
-
-    raw_pattern() also matches the term as written. This one matches only where syntax
-    sits inside the term, so a file it finds nothing in needs only the as-written test
-    (line_test(split=False)), which costs what search cost before Markdown was ignored.
-    It is an alternation over where the first non-empty gap falls.
-    """
-    if len(term) > SPLIT_PATTERN_MAX:
-        return None
-    parts = [_raw_char(c) for c in term]
-    gap_plus = GAP[:-1] + "+"
-    return "(?:" + "|".join("".join(parts[:k]) + gap_plus + GAP.join(parts[k:])
-                            for k in range(1, len(parts))) + ")"
-
-
-def line_test(terms, raw=True, split=True):
+def line_test(terms, raw=True):
     """A fast test for whether one line can hold any of `terms` (all lowercase).
 
     The line is compared lowercased, as the matchers compare a message, unless every
     character is caseless. The spellings as written are tried first with a substring
-    search. With `split`, a term's gap pattern then runs, one term at a time, and only on
-    a line holding every character the term must contain there. With split=False only
-    the spellings as written count: for a file known to hold no term split by syntax.
+    search; a term's gap pattern then runs, one term at a time, and only on a line holding
+    every character the term must contain there. Used where ripgrep is not: the whole-file
+    fallbacks of the dashboard and the Agent CLI.
     """
     build = raw_pattern if raw else pattern
     spellings = set()
@@ -227,12 +206,10 @@ def line_test(terms, raw=True, split=True):
     folded = tuple(sorted(spellings.difference(exact)))
     # (characters every split occurrence holds as themselves, compiled gap pattern)
     gapped = []
-    if split:
-        for term in terms:
-            if can_split(term):
-                needed = "".join(sorted({c for c in term
-                                         if not raw or _spellings(c) == [c]}))
-                gapped.append((needed, re.compile(build(term))))
+    for term in terms:
+        if can_split(term):
+            needed = "".join(sorted({c for c in term if not raw or _spellings(c) == [c]}))
+            gapped.append((needed, re.compile(build(term))))
     caseless = not folded and all(_case_stable(needed) for needed, _ in gapped)
 
     def admits(line):

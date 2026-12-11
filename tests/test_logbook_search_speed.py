@@ -131,7 +131,7 @@ class SearchShortcutTests(unittest.TestCase):
         """The answer with every shortcut off: no cache entries, every line parsed."""
         with mock.patch.object(cli, "_current_scan_entry", return_value=None), \
                 mock.patch.object(cli, "line_prefilter", return_value=None), \
-                mock.patch.object(server, "_rg_split_job", return_value=None):
+                mock.patch.object(server, "_rg_matching_lines", side_effect=RuntimeError("off")):
             return self.search(query, **kwargs)
 
     def extracted(self, query, **kwargs):
@@ -291,82 +291,16 @@ class SearchShortcutTests(unittest.TestCase):
         self.assertIn(phrase, snippet["text"])
         self.assertIn("**re**factor", self.search("**re**factor")[0]["snippets"][0]["text"])
 
-        # Only a file Markdown split the term in gets the full line test; a file holding
-        # the term only as written is read with the as-written test, as before.
+        # The CLI picks lines with the dashboard's ripgrep stream, so a split term reaches
+        # the engine through it, and the answer equals the whole-file path's.
         delta = "eeeeeeee-5555-4555-8555-eeeeeeeeeeee"
-        plain_file = _write_jsonl(self.alpha.parent / f"{delta}.jsonl",
-                                  _claude_rows(delta, "/Users/alice/alpha-app", "a refactor plan", 22))
-        full_test = {}
-        real = search_engine.messages
-
-        def spy(p, source, admits=None, **kwargs):
-            full_test[str(p)] = admits is not None and admits('{"text": "**re**factor"}')
-            return real(p, source, admits=admits, **kwargs)
-
-        real_job = server._rg_split_job
-
-        def finished_job(*args):
-            # The scan normally overlaps the reading; here it is done before the first file.
-            job = real_job(*args)
-            job.result(wait=True)
-            return job
-
-        with mock.patch.object(search_engine, "messages", side_effect=spy), \
-                mock.patch.object(server, "_rg_split_job", side_effect=finished_job) as scan:
+        _write_jsonl(self.alpha.parent / f"{delta}.jsonl",
+                     _claude_rows(delta, "/Users/alice/alpha-app", "a refactor plan", 22))
+        with mock.patch.object(server, "_rg_matching_lines", wraps=server._rg_matching_lines) as stream:
             hits = self.search("refactor")
+        self.assertEqual(stream.call_count, 1)
         self.assertEqual(sorted(h["id"] for h in hits), sorted([gamma, delta]))
         self.assertEqual(hits, self.slow_search("refactor"))
-        self.assertEqual(scan.call_count, 1)
-        self.assertTrue(full_test[str(path)])
-        self.assertFalse(full_test[str(plain_file)])
-
-        # A scan still running when a file is read leaves that file the full test: slower,
-        # never wrong.
-        pending = mock.Mock(PENDING=server.RipgrepFiles.PENDING)
-        pending.result.return_value = server.RipgrepFiles.PENDING
-        full_test.clear()
-        with mock.patch.object(search_engine, "messages", side_effect=spy), \
-                mock.patch.object(server, "_rg_split_job", return_value=pending):
-            self.assertEqual(self.search("refactor"), hits)
-        self.assertTrue(full_test[str(plain_file)])
-        pending.stop.assert_called_once()
-
-    def test_a_file_changing_under_the_search_is_read_again_then_skipped(self):
-        # An agent writing a session can make a read fail ("source changed during
-        # indexing"). The file is read once more; if it fails again the search goes on
-        # without it and says which file it skipped, instead of failing outright.
-        expected = self.search("ledger rollback")
-        real = search_engine.messages
-        failures = {str(self.alpha): 1}
-
-        def flaky(path, source, **kwargs):
-            if failures.get(str(path), 0) > 0:
-                failures[str(path)] -= 1
-                raise ValueError("Claude source changed during indexing; retry the read")
-            return real(path, source, **kwargs)
-
-        with mock.patch.object(search_engine, "messages", side_effect=flaky):
-            self.assertEqual(self.search("ledger rollback"), expected)
-        failures[str(self.alpha)] = 2
-        with mock.patch.object(search_engine, "messages", side_effect=flaky), \
-                mock.patch("sys.stderr") as stderr:
-            hits = self.search("ledger rollback")
-        self.assertEqual([h["id"] for h in hits], [h["id"] for h in expected if h["id"] != ALPHA])
-        self.assertIn(str(self.alpha), "".join(c.args[0] for c in stderr.write.call_args_list))
-
-        # Where it really raises: Claude's history index, read for the record's identity.
-        # Before, that error escaped the metadata read and ended the whole search.
-        real_summary = cli.claude_history.summary
-
-        def changing(path, *args, **kwargs):
-            if str(path).endswith(ALPHA + ".jsonl"):
-                raise ValueError("Claude source changed during indexing; retry the read")
-            return real_summary(path, *args, **kwargs)
-
-        with mock.patch.object(cli.claude_history, "summary", side_effect=changing), \
-                mock.patch("sys.stderr"):
-            hits = self.search("ledger rollback")
-        self.assertEqual([h["id"] for h in hits], [h["id"] for h in expected if h["id"] != ALPHA])
 
     def test_search_results_match_with_every_shortcut_off(self):
         for query, kwargs in (("ledger rollback", {}),

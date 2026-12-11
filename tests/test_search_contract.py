@@ -678,7 +678,6 @@ class SearchContractTests(unittest.TestCase):
                 mock.patch.object(search_text.subprocess, "run", side_effect=run):
             for query, ids in expected.items():
                 self.assertEqual([r["id"] for r in server.search_sessions(query)], ids, query)
-            self.assertIsNone(server._rg_split_files(["widget"], [self.claude_a_path()]))
         gap = markdown_plain.GAP[:12]
         self.assertTrue(commands)
         self.assertFalse([cmd for cmd in commands if any(gap in arg for arg in cmd)])

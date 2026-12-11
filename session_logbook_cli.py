@@ -15,7 +15,6 @@ import re
 import sys
 import subprocess
 import webbrowser
-from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urlencode
 from datetime import datetime, timezone
 from pathlib import Path
@@ -26,9 +25,7 @@ from sources.activity import activity_time
 from sources import anchored_transcript, session_identity, codex_history, claude_history
 from sources import handoff, markdown_plain, search_engine, search_text
 from sources import antigravity as ag_source
-from sources import claude_events
-from sources.claude_text import (assistant_search_words, human_turn_words, matches_project_id,
-                                 project_message_ids, project_wake_words)
+from sources.claude_text import matches_project_id, project_message_ids
 from sources import codex as codex_source
 from sources import devin as devin_source
 from sources import kimi as kimi_source
@@ -279,17 +276,18 @@ def _cli_snippet(source):
     return snippet
 
 
-def _read_twice(read, path):
+def _read_twice(read, path, tries=2):
     """Run ``read()``; a file an agent is writing can change under it, so try once more.
 
     A second failure skips the file for this search and says so on stderr, instead of the
-    whole search failing (before) or the file quietly vanishing from the results.
+    whole search failing (before) or the file quietly vanishing from the results. A caller
+    that has already tried once passes tries=1.
     """
-    for attempt in (1, 2):
+    for attempt in range(1, tries + 1):
         try:
             return read()
         except (OSError, ValueError, sqlite3.Error) as exc:
-            if attempt == 2:
+            if attempt == tries:
                 print(f"[warn] search skipped {path}: {exc}", file=sys.stderr)
     return None
 
@@ -420,45 +418,19 @@ def search_sessions(
     paths = kept
 
     prefiltered = server._rg_prefilter(terms, paths)
-    # Markdown can split a term only in a few files. A Claude or Kimi file ripgrep finds no
-    # split term in is read with the as-written line test, which costs what a search cost
-    # before Markdown syntax was ignored; every other file keeps the full test.
-    scanned = set()
-    if admits is not None and prefiltered is not None:
-        scanned = {str(path) for path in paths if str(path) in prefiltered
-                   and not codex_source.is_codex_path(path)
-                   and not devin_source.is_devin_path(path) and not server._is_pi_path(path)
-                   and not ag_source.is_antigravity_path(path)}
-    # Both checks below are ripgrep passes over many files (seconds on common words). They
-    # run on other cores while this loop reads metadata and messages: until the split check
-    # answers, a file gets the full line test, which is always correct, only slower.
-    background = ThreadPoolExecutor(max_workers=1)
-    split_job = server._rg_split_job(terms, sorted(scanned)) if scanned else None
-    written_only = None
 
     # A Codex continuation is read through every page of its history, so the file
-    # prefilter cannot rule it out by its own file. Ask the files its history reads
-    # instead: a term none of them holds can only come from metadata (checked below), so
-    # a continuation whose files and metadata cannot hold every term is never read.
+    # prefilter cannot rule it out by its own file. Its history's files decide instead,
+    # complete chain or not (server._continuation_files): a term none of them holds can
+    # only come from metadata (checked below), so such a continuation is never read.
     continuations = [path for path in paths if codex_source.is_codex_path(path)
                      and (codex_source._read_session_meta(path) or {}).get('history_base')]
-
-    def continuation_check():
-        """({continuation: files}, {term: files holding it}) or ({}, None) when unknown."""
-        _, files_by_path = server._continuation_files(continuations)
-        chain_files = sorted({f for files in files_by_path.values() for f in files})
-        if not chain_files:
-            return files_by_path, None
-        hits_by_term = {}
-        for term in terms:
-            hits = server._rg_prefilter([term], [Path(f) for f in chain_files])
-            if hits is None:
-                return files_by_path, None
-            hits_by_term[term] = hits
-        return files_by_path, hits_by_term
-
-    continuation_job = (background.submit(continuation_check)
-                        if continuations and prefiltered is not None else None)
+    chains, continuation_files, continuation_hits = {}, {}, None
+    if continuations and prefiltered is not None:
+        chains, continuation_files = server._continuation_files(continuations)
+        term_hits = server._chain_term_hits(terms, continuation_files, prefilter=server._rg_prefilter)
+        if term_hits is not None:
+            continuation_hits = dict(zip(terms, term_hits))
     # Codex titles usually live outside transcript files, so ripgrep cannot see them.
     # Resolve only title-matching Codex IDs here; all other paths retain the cheap transcript
     # prefilter and avoid full metadata parsing.
@@ -502,9 +474,10 @@ def search_sessions(
             snapshot.append(server._conversation_views()[0])
         return snapshot[0]
 
-    results = []
+    # Phase 1: which sessions to read, and what each already matched by metadata.
+    todo, entries = [], []
     for path in paths:
-        inherited = codex_source.is_codex_path(path) and bool((codex_source._read_session_meta(path) or {}).get('history_base'))
+        inherited = path in continuations
         if (not inherited and not devin_source.is_devin_path(path)
                 and prefiltered is not None
                 and str(path) not in prefiltered
@@ -542,34 +515,55 @@ def search_sessions(
         display_title = title_override or custom_title
         if role == "any" and any(term in f"{custom_title} {title_override}".lower() for term in terms):
             snippets.append({"role": "title", "line": None, "text": display_title})
-        if continuation_job is not None and path in continuations:
-            continuation_files, continuation_hits = continuation_job.result()
-            if continuation_hits is not None and path in continuation_files:
-                files = continuation_files[path]
-                possible = {term for term in terms if any(f in continuation_hits[term] for f in files)}
-                if not set(terms) <= found | possible:
-                    continue
+        if continuation_hits is not None and path in continuation_files:
+            files = continuation_files[path]
+            possible = {term for term in terms if any(f in continuation_hits[term] for f in files)}
+            if not set(terms) <= found | possible:
+                continue
 
-        file_admits = admits
-        if split_job is not None and str(path) in scanned:
-            split_files = split_job.result()
-            if split_files not in (None, split_job.PENDING) and str(path) not in split_files:
-                if written_only is None:
-                    written_only = markdown_plain.line_test(terms, split=False)
-                file_admits = written_only
+        entries.append((item, path))
+        todo.append((path, item, found, snippets))
 
-        def scan(item=item, path=path, file_admits=file_admits):
-            """(terms found, snippets) in this file's messages, read from the start."""
-            stream = search_engine.messages(path, item['source'], admits=file_admits)
-            return search_engine.scan(terms, stream, _cli_snippet(item['source']),
-                                      roles=None if role == "any" else {role})
+    # Phase 2: read the messages. One ripgrep stream over every file picks the lines that
+    # can hold a term, exactly as for the dashboard, and the engine matches them; without
+    # ripgrep, whole files are read with the per-line test.
+    roles = None if role == "any" else {role}
 
-        scanned_messages = _read_twice(scan, path)
+    def read(item, path, lines=None, codex_messages=None):
+        stream = search_engine.messages(path, item['source'], lines=lines, codex_messages=codex_messages,
+                                        admits=admits if lines is None and codex_messages is None else None)
+        return search_engine.scan(terms, stream, _cli_snippet(item['source']), roles=roles)
+
+    def read_safely(item, path, lines=None, codex_messages=None):
+        # A file an agent is writing can change under the reader. Two tries, the second
+        # always of the whole file, then the file is skipped and named on stderr.
+        whole = lambda: read(item, path)  # noqa: E731
+        if lines is None and codex_messages is None:
+            return _read_twice(whole, path)
+        try:
+            return read(item, path, lines, codex_messages)
+        except (OSError, ValueError, sqlite3.Error):
+            return _read_twice(whole, path, tries=1)
+
+    read_results = None
+    if prefiltered is not None and entries:
+        line_entries, line_chains = server._line_entries(entries, set(continuations), chains)
+        try:
+            read_results = server._search_by_matching_lines(terms, line_entries, line_chains,
+                                                            read=read_safely)
+        except RuntimeError as exc:
+            print(f"[warn] line search unavailable ({exc}); reading whole files", file=sys.stderr)
+    if read_results is None:
+        read_results = {str(path): read_safely(item, path) for item, path in entries}
+
+    # Phase 3: AND over metadata and messages, in listing order.
+    results = []
+    for path, item, found, snippets in todo:
+        scanned_messages = read_results.get(str(path))
         if scanned_messages is None:
             continue
-        found |= scanned_messages[0]
-        snippets.extend(scanned_messages[1][:max(0, 3 - len(snippets))])
-
+        found = found | scanned_messages[0]
+        snippets = snippets + scanned_messages[1][:max(0, 3 - len(snippets))]
         if len(found) < len(terms):
             continue
         results.append({
@@ -593,10 +587,6 @@ def search_sessions(
             "parent_session_id": item["parent_session_id"],
             "snippets": snippets,
         })
-
-    if split_job is not None:
-        split_job.stop()  # a search that finished first has no use for the rest of the scan
-    background.shutdown(wait=False)
 
     # The same Claude session can have a tiny worktree placeholder and a real project copy.
     # Keep the largest matching copy, aligned with the dashboard's card behavior.

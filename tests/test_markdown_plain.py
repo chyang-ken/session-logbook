@@ -125,28 +125,6 @@ class PatternSupersetTests(unittest.TestCase):
                 checked += 1
         self.assertGreater(checked, 5000)
 
-    def test_split_pattern_finds_every_term_only_plain_text_holds(self):
-        rng = random.Random(5)
-        checked = 0
-        for _ in range(300):
-            text = _random_markdown(rng)
-            lines = [line.lower() for line in _raw_lines(text)]
-            for term in _plain_terms(text):
-                if term in text.lower() or not markdown_plain.can_split(term):
-                    continue
-                self.assertTrue(any(re.search(markdown_plain.split_pattern(term), line)
-                                    for line in lines), (term, text))
-                checked += 1
-        self.assertGreater(checked, 500)
-
-    def test_split_pattern_ignores_a_term_as_written(self):
-        split = markdown_plain.split_pattern("refactor")
-        self.assertIsNone(re.search(split, '{"text": "refactor the code"}'))
-        self.assertIsNotNone(re.search(split, '{"text": "**re**factor"}'))
-        self.assertIsNone(markdown_plain.split_pattern("x" * (markdown_plain.SPLIT_PATTERN_MAX + 1)))
-        self.assertFalse(markdown_plain.can_split("snake_case"))
-        self.assertFalse(markdown_plain.can_split("a"))
-
     def test_line_test_admits_what_the_matcher_finds(self):
         rng = random.Random(7)
         for _ in range(200):
@@ -213,19 +191,6 @@ class RipgrepEngineTests(unittest.TestCase):
             for flags in self.engines:
                 with self.subTest(term=term, flags=flags):
                     self.assertEqual(self.rg_lines(flags, raw_pattern(term), lines), expected)
-
-    def test_split_pattern_agrees_with_python(self):
-        rng = random.Random(13)
-        texts = [_random_markdown(rng) for _ in range(60)]
-        lines = [line for text in texts for line in _raw_lines(text)]
-        terms = sorted({t for text in texts for t in _plain_terms(text)
-                        if 2 <= len(t) <= 6 and markdown_plain.can_split(t)})
-        for term in rng.sample(terms, 30):
-            split = markdown_plain.split_pattern(term)
-            expected = {n for n, line in enumerate(lines, 1) if re.search(split, line.lower())}
-            for flags in self.engines:
-                with self.subTest(term=term, flags=flags):
-                    self.assertEqual(self.rg_lines(flags, split, lines), expected)
 
     def test_a_pasted_uuid_is_a_usable_pattern(self):
         uuid = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"

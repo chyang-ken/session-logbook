@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Session Logbook - a minimal local retrieval layer for AI-agent sessions."""
 import argparse
-import contextlib
 import json
 import hashlib
 import sqlite3
@@ -24,10 +23,8 @@ from sources import antigravity as ag_source
 from sources import anchored_transcript
 from sources import claude_events, claude_messages
 from sources.claude_text import (SYSTEM_USER_PREFIXES_EVENT, SYSTEM_USER_PREFIXES_SKIP,
-                                 anchored_user_text, assistant_search_words, human_turn_text,
-                                 human_turn_words, is_project_checkin, is_system_user_string,
-                                 matches_project_id, project_message_ids, project_wake_words,
-                                 normalize_record)
+                                 anchored_user_text, human_turn_text, is_project_checkin,
+                                 is_system_user_string, matches_project_id, normalize_record)
 from sources.activity import activity_fields, activity_time
 from sources import claude_history, claude_desktop, claude_window, history_index
 from sources import codex as codex_source
@@ -3113,94 +3110,6 @@ def _rg_prefilter(terms, paths):
     return candidate or set()
 
 
-class RipgrepFiles:
-    """`rg -l` commands started now and read later; stop() ends whatever still runs.
-
-    result() is the set of files found, None when ripgrep failed, or PENDING while it runs.
-    The commands run one after another on a daemon thread, so a caller keeps working.
-    """
-    PENDING = object()
-
-    def __init__(self, commands):
-        self._commands, self._procs, self._found = commands, [], set()
-        self._failed = self._stopped = False
-        self._done = threading.Event()
-        threading.Thread(target=self._run, name="ripgrep-files", daemon=True).start()
-
-    def _run(self):
-        try:
-            for cmd in self._commands:
-                if self._stopped:
-                    self._failed = True
-                    return
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                self._procs.append(proc)
-                out, _ = proc.communicate()
-                if proc.returncode not in (0, 1):
-                    self._failed = True
-                    return
-                self._found.update(line for line in out.decode("utf-8", "replace").splitlines() if line)
-        except OSError:
-            self._failed = True
-        finally:
-            self._done.set()
-
-    def result(self, wait=False):
-        if wait:
-            self._done.wait()
-        elif not self._done.is_set():
-            return self.PENDING
-        return None if self._failed else set(self._found)
-
-    def stop(self):
-        self._stopped = True
-        for proc in self._procs:
-            if proc.poll() is None:
-                proc.kill()
-
-
-def _rg_split_job(terms, paths):
-    """Start the split check of _rg_split_files; None when it cannot answer at all."""
-    rg_executable = _find_ripgrep()
-    if not rg_executable or not _rg_gap_ok(rg_executable):
-        return None
-    patterns = []
-    for term in terms:
-        if not markdown_plain.can_split(term):
-            continue
-        pattern = markdown_plain.split_pattern(term)
-        if pattern is None:
-            return None
-        patterns += ["-e", pattern]
-    fixed = [rg_executable, "-l", "-i", "--no-messages", *patterns, "--"]
-    fixed_bytes = sum(len(os.fsencode(arg)) + 1 for arg in fixed)
-    batch, batch_bytes, commands = [], fixed_bytes, []
-    for path_str in (str(p) for p in paths) if patterns else ():
-        arg_bytes = len(os.fsencode(path_str)) + 1
-        if batch and batch_bytes + arg_bytes > RIPGREP_ARG_CHUNK_BYTES:
-            commands.append([*fixed, *batch])
-            batch, batch_bytes = [], fixed_bytes
-        batch.append(path_str)
-        batch_bytes += arg_bytes
-    if batch:
-        commands.append([*fixed, *batch])
-    return RipgrepFiles(commands)
-
-
-def _rg_split_files(terms, paths):
-    """Paths in which some term may occur split by Markdown syntax; None when unknown.
-
-    One ripgrep pass with every term's markdown_plain.split_pattern (a file with a split in
-    any of them counts, even if it lacks another term). A file outside the result can hold
-    a term only as written, so the Agent CLI tests its lines with the cheaper as-written
-    test. None - ripgrep missing or failing, or a term too long for the pattern - means
-    every file keeps the full test. The CLI starts it with _rg_split_job and reads it
-    later, so the scan overlaps its own reading.
-    """
-    job = _rg_split_job(terms, paths)
-    return None if job is None else job.result(wait=True)
-
-
 def _search_text_dir():
     """Where search-text sidecars live, or None to search raw files only.
 
@@ -3447,14 +3356,23 @@ def _codex_long_line(path, offset):
     return line[:-1] if line.endswith(b"\n") else line
 
 
-def _search_by_matching_lines(terms, entries, chains):
-    """Search entries using only lines that contain a term; return {path: snippets}.
+def _search_by_matching_lines(terms, entries, chains, read=None):
+    """Search entries using only lines that contain a term; return {path: read's result}.
 
     entries: [(meta, jsonl_path, kind)] with kind "generic", "codex" or "full".
     chains: {str(codex path): [(resolved file, last line or None)]} in history order.
-    Every candidate file is streamed: a session may match one term by title or id and
-    another in content. A file ripgrep reports in two separate blocks is read in full.
+    read(meta, jsonl_path, lines=None, codex_messages=None) searches one session: from the
+    given lines (generic), the given Codex messages, or the whole file when neither is
+    given. The dashboard's read is _search_session / _search_codex_history; the Agent CLI
+    passes its own, so both select lines the same way. Every candidate file is streamed: a
+    session may match one term by title or id and another in content. A file ripgrep
+    reports in two separate blocks is read in full.
     """
+    if read is None:
+        def read(meta, jsonl_path, lines=None, codex_messages=None):
+            if codex_messages is not None:
+                return _search_codex_history(jsonl_path, terms, meta, messages=codex_messages)
+            return _search_session(jsonl_path, terms, meta, lines=lines)
     by_path = {str(path): (meta, path) for meta, path, kind in entries if kind == "generic"}
     codex_files = {f for chain in chains.values() for f, _ in chain}
     stream_files = sorted(set(by_path) | codex_files)
@@ -3497,7 +3415,7 @@ def _search_by_matching_lines(terms, entries, chains):
             meta, jsonl_path = by_path[path]
             rows = ((number, raw.decode("utf-8", "replace"))
                     for _, number, _, raw in same_file() if raw is not None)
-            results[path] = _search_session(jsonl_path, terms, meta, lines=rows)
+            results[path] = read(meta, jsonl_path, lines=rows)
             for _ in same_file():  # drain lines left after an early stop
                 pass
         else:
@@ -3524,15 +3442,15 @@ def _search_by_matching_lines(terms, entries, chains):
     for path in reread:
         if path in by_path:
             meta, jsonl_path = by_path[path]
-            results[path] = _search_session(jsonl_path, terms, meta)
+            results[path] = read(meta, jsonl_path)
     for meta, jsonl_path, kind in entries:
         key = str(jsonl_path)
         if kind == "generic" and key not in results:
-            results[key] = _search_session(jsonl_path, terms, meta, lines=[])
+            results[key] = read(meta, jsonl_path, lines=[])
         elif kind == "codex":
             chain = chains[key]
             if any(f in reread for f, _ in chain):
-                results[key] = _search_session(jsonl_path, terms, meta)
+                results[key] = read(meta, jsonl_path)
                 continue
             # A branch's parent pages belong to the parent: search only this session's own.
             own_id = (_codex_head_meta(jsonl_path) or {}).get("id")
@@ -3541,9 +3459,9 @@ def _search_by_matching_lines(terms, entries, chains):
                         if own_id is None or (_codex_head_meta(Path(f)) or {}).get("id") == own_id
                         for number, role, text in codex_hits.get(f, ())
                         if last is None or number <= last]
-            results[key] = _search_codex_history(jsonl_path, terms, meta, messages=messages)
+            results[key] = read(meta, jsonl_path, codex_messages=messages)
         elif kind == "full":
-            results[key] = _search_session(jsonl_path, terms, meta)
+            results[key] = read(meta, jsonl_path)
     return results
 
 
@@ -3722,17 +3640,54 @@ def _continuation_files(paths):
     return chains, files
 
 
-def _chain_term_hits(terms, files_by_path):
-    """Search each term across the physical files of this slice's continuations."""
+def _chain_term_hits(terms, files_by_path, prefilter=None):
+    """Search each term across the physical files of this slice's continuations.
+
+    A list of file sets, one per term, or None when the prefilter cannot answer. The Agent
+    CLI passes the raw-file prefilter (_rg_prefilter), which writes nothing.
+    """
+    prefilter = prefilter or _text_prefilter
     chain_files = sorted({f for files in files_by_path.values() for f in files})
     term_hits = []
     for term in terms:
-        hits = _text_prefilter([term], [Path(f) for f in chain_files]) if chain_files else set()
+        hits = prefilter([term], [Path(f) for f in chain_files]) if chain_files else set()
         if hits is None:
             term_hits = None
             break
         term_hits.append(hits)
     return term_hits
+
+
+def _line_entries(candidates, inherited, chains):
+    """How each candidate session is read when lines are streamed: (entries, line_chains).
+
+    The input of _search_by_matching_lines, for the dashboard and the Agent CLI alike.
+    candidates: [(meta, path)]; inherited: the Codex continuations among them; chains:
+    _continuation_files' chains. Claude, Kimi and Antigravity are read line by line from
+    ripgrep ("generic"); Codex through its history's pages ("codex"); Pi, Devin, an
+    Antigravity log with a full transcript beside it and a continuation whose pages are
+    unknown are read whole ("full").
+    """
+    entries, line_chains = [], {}
+    for meta, jsonl_path in candidates:
+        key = str(jsonl_path)
+        if (devin_source.is_devin_path(jsonl_path) or _is_pi_path(jsonl_path)
+                or (meta.get("source") == "antigravity"
+                    and ag_source.full_transcript_path(jsonl_path) is not None)):
+            entries.append((meta, jsonl_path, "full"))
+        elif codex_source.is_codex_path(jsonl_path):
+            if jsonl_path in inherited:
+                chain = chains.get(jsonl_path)
+                if not chain:
+                    entries.append((meta, jsonl_path, "full"))
+                    continue
+                line_chains[key] = [(f, last) for f, last in chain[:-1]] + [(chain[-1][0], None)]
+            else:
+                line_chains[key] = [(str(jsonl_path.resolve()), None)]
+            entries.append((meta, jsonl_path, "codex"))
+        else:
+            entries.append((meta, jsonl_path, "generic"))
+    return entries, line_chains
 
 
 def _search_slice(terms, ordered):
@@ -3786,25 +3741,7 @@ def _search_slice(terms, ordered):
     found = None
     line_mode = prefiltered is not None
     if line_mode:
-        entries, line_chains = [], {}
-        for meta, jsonl_path in candidates:
-            key = str(jsonl_path)
-            if (devin_source.is_devin_path(jsonl_path) or _is_pi_path(jsonl_path)
-                    or (meta.get("source") == "antigravity"
-                        and ag_source.full_transcript_path(jsonl_path) is not None)):
-                entries.append((meta, jsonl_path, "full"))
-            elif codex_source.is_codex_path(jsonl_path):
-                if jsonl_path in inherited:
-                    chain = chains.get(jsonl_path)
-                    if not chain:
-                        entries.append((meta, jsonl_path, "full"))
-                        continue
-                    line_chains[key] = [(f, last) for f, last in chain[:-1]] + [(chain[-1][0], None)]
-                else:
-                    line_chains[key] = [(str(jsonl_path.resolve()), None)]
-                entries.append((meta, jsonl_path, "codex"))
-            else:
-                entries.append((meta, jsonl_path, "generic"))
+        entries, line_chains = _line_entries(candidates, inherited, chains)
         try:
             found = _search_by_matching_lines(terms, entries, line_chains)
         except RuntimeError as e:

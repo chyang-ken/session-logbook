@@ -15,10 +15,12 @@ between its characters (`pattern` for decoded text, `raw_pattern` for raw JSONL 
 which also allows each character's JSON and HTML-escaped spellings). The sidecar store is
 unchanged: it holds the text as written, and the pattern finds a Markdown-split term in it.
 
-The Agent CLI tests every line of a candidate file in Python, where a regular expression
-costs several times a substring search. It first asks ripgrep which files hold a term
-split by syntax at all (`split_pattern`: at least one non-empty gap); every other file is
-read with the as-written test, at the old cost.
+The Agent CLI tested every line of a candidate file in Python, where a regular expression
+costs several times a substring search, so it first asked ripgrep which files held a term
+split by syntax at all (`split_pattern`) and read every other file with the as-written
+test. Superseded on 2026-12-11: the CLI now reads lines through the dashboard's ripgrep
+stream, and `split_pattern` with its per-file check is gone (see
+[2026-12-11-one-search-engine.md](2026-12-11-one-search-engine.md)).
 
 A snippet is cut from the text as written whenever the term is in it as written, exactly
 as before; only a term Markdown split apart is shown from the text without syntax, where
