@@ -112,8 +112,13 @@ the pointer avoids.
 - Claude Code and Pi have their own fork mechanics (copied records in a new file; branches
   inside one file). They are outside this record.
 - `[U#]` on branches now starts at the person's first message in the branch. `[L#]` anchors
-  do not move. The card metadata schema was bumped once (`CACHE_SCHEMA_VERSION` 21) for the
-  side chat's first message and turn count.
+  do not move. The card metadata schema was bumped for the side chat's first message and
+  turn count (`CACHE_SCHEMA_VERSION` 21). Without the boundary, a side chat's first question
+  usually starts past the card's 64 KB head, which held only Codex's opening instructions. So
+  when the head holds no user message, the card reads on for the first one, up to 1 MB in
+  (`CACHE_SCHEMA_VERSION` 22). On one library of 335 Codex rollouts this changed 113 cards,
+  and nothing else. 38 had shown no first message and 75 had shown a later one; each now
+  shows a record that comes earlier in the file. The scan took the same time (1.3 s).
 
 ## Evidence
 

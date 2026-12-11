@@ -74,7 +74,9 @@ BACKUP_RETENTION_DAYS = 30  # backup retention in days; older backups are auto-c
 # 20: record native user-fork evidence on cards, including Pi parent paths.
 # 21: a Codex side chat's opening harness message is not a person's turn: it no longer
 #     sets the card's first message, previews or turn count.
-CACHE_SCHEMA_VERSION = 21
+# 22: a Codex card's first message is found past the 64 KB head when the head holds none
+#     (Codex Desktop's opening instructions often fill it), up to 1 MB into the file.
+CACHE_SCHEMA_VERSION = 22
 # SCAN_CACHE_FILE is the legacy import path and also determines the SQLite cache path.
 SCAN_CACHE_FILE = Path.home() / ".session-logbook" / "scan-cache.json"
 # Legacy timestamped backups are pruned for backward compatibility. New backups are not
