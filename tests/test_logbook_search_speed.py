@@ -131,7 +131,7 @@ class SearchShortcutTests(unittest.TestCase):
         """The answer with every shortcut off: no cache entries, every line parsed."""
         with mock.patch.object(cli, "_current_scan_entry", return_value=None), \
                 mock.patch.object(cli, "line_prefilter", return_value=None), \
-                mock.patch.object(server, "_rg_split_files", return_value=None):
+                mock.patch.object(server, "_rg_split_job", return_value=None):
             return self.search(query, **kwargs)
 
     def extracted(self, query, **kwargs):
@@ -303,14 +303,33 @@ class SearchShortcutTests(unittest.TestCase):
             full_test[str(p)] = admits is not None and admits('{"text": "**re**factor"}')
             return real(p, source, admits)
 
+        real_job = server._rg_split_job
+
+        def finished_job(*args):
+            # The scan normally overlaps the reading; here it is done before the first file.
+            job = real_job(*args)
+            job.result(wait=True)
+            return job
+
         with mock.patch.object(cli, "iter_messages", side_effect=spy), \
-                mock.patch.object(server, "_rg_split_files", wraps=server._rg_split_files) as scan:
+                mock.patch.object(server, "_rg_split_job", side_effect=finished_job) as scan:
             hits = self.search("refactor")
         self.assertEqual(sorted(h["id"] for h in hits), sorted([gamma, delta]))
         self.assertEqual(hits, self.slow_search("refactor"))
         self.assertEqual(scan.call_count, 1)
         self.assertTrue(full_test[str(path)])
         self.assertFalse(full_test[str(plain_file)])
+
+        # A scan still running when a file is read leaves that file the full test: slower,
+        # never wrong.
+        pending = mock.Mock(PENDING=server.RipgrepFiles.PENDING)
+        pending.result.return_value = server.RipgrepFiles.PENDING
+        full_test.clear()
+        with mock.patch.object(cli, "iter_messages", side_effect=spy), \
+                mock.patch.object(server, "_rg_split_job", return_value=pending):
+            self.assertEqual(self.search("refactor"), hits)
+        self.assertTrue(full_test[str(plain_file)])
+        pending.stop.assert_called_once()
 
     def test_a_file_changing_under_the_search_is_read_again_then_skipped(self):
         # An agent writing a session can make a read fail ("source changed during

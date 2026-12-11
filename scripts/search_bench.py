@@ -41,6 +41,7 @@ import hashlib
 import json
 import os
 import shutil
+import signal
 import statistics
 import subprocess
 import sys
@@ -293,9 +294,12 @@ class Build:
         return run_cli(self.checkout, q, self.env)
 
     def close(self):
-        if self.proc:
-            self.proc.stdin.close()
-            self.proc.wait(timeout=60)
+        if self.proc and self.proc.poll() is None:
+            try:
+                self.proc.stdin.close()
+                self.proc.wait(timeout=10)
+            except (OSError, subprocess.TimeoutExpired):
+                self.proc.kill()
 
 
 def run_cli(checkout, q, env=None):
@@ -341,10 +345,6 @@ def cmd_compare(args):
         cand_checkout = export_ref(args.candidate, tmp / "candidate-code") if args.candidate else REPO
         cand = Build("candidate", cand_checkout, tmp / "candidate-state")
         print(f"search-bench: copying state and warming both builds ({len(queries)} queries) ...", flush=True)
-        for build in (base, cand):
-            build.prepare()
-        for build in (base, cand):
-            build.wait_ready()
 
         def measure(sc, q, turn, first_round):
             """One interleaved measurement of query `q` in scenario `sc` on both builds.
@@ -370,6 +370,12 @@ def cmd_compare(args):
                 f"{b.label} {fmt(answers[b.label]['s']):>8}" for b in (base, cand)), flush=True)
 
         try:
+            # Inside the try: an interrupted run still stops both workers, and the temporary
+            # copies of the state are removed.
+            for build in (base, cand):
+                build.prepare()
+            for build in (base, cand):
+                build.wait_ready()
             for sc in scenarios:
                 sc_queries = cli_queries if sc == "cli" else queries
                 raw[sc] = {q["id"]: {"baseline": [], "candidate": []} for q in sc_queries}
@@ -582,7 +588,14 @@ def cmd_report(args):
     return 0
 
 
+def _interrupt(*_):
+    raise KeyboardInterrupt
+
+
 def main(argv=None):
+    # A terminated run (kill, a closed terminal) unwinds like Ctrl-C: workers stopped,
+    # temporary copies of the state removed.
+    signal.signal(signal.SIGTERM, _interrupt)
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     p = sub.add_parser("compare", help="baseline vs candidate on a copy of this machine's state")

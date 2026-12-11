@@ -67,7 +67,26 @@ The first runs, before today's search work (3ca78af) against after it (d299d92):
 
 ## First results
 
-Filled in from the first `compare` and browser runs.
+Before today's search work (3ca78af, deployed 2026-12-10) against after it (d299d92 plus this
+change), on one copy of the real library (10.4k sessions, 24 GB), load average 12-27:
+
+| scenario | typical query | range over the queries |
+|---|---|---|
+| dashboard first page (median of 5) | 0.58x | 0.24x (a phrase across a link) - 0.99x (a pasted id) |
+| whole-library search (best of 2, two runs) | 0.70x | 0.40x - 1.14x / 0.40x - 0.96x |
+| Agent CLI (best of 2) | see below | |
+
+Whole-library results were identical apart from the intended new matches (words split by
+Markdown: 2 sessions for one phrase, 2 for another, 1 for a Chinese phrase).
+
+The benchmark also found two CLI costs, both fixed in this change:
+- A 36-character session id fell back to the per-line regex in every file.
+- Two-word queries were 10-17% slower. The split check scanned the candidate files once per
+  word (5.6 s of a 136 s search); it now scans them once for all words. Each message read
+  then built a stripped copy whenever a word was missing from it; it now builds one only
+  when the message holds inline syntax and every character of the word.
+
+CLI after both fixes: see the pull request.
 
 ## Commit
 
