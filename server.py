@@ -3641,11 +3641,15 @@ def search_sessions_page(query: str, limit: int, cursor=None):
     every page gives exactly search_sessions(query) for a library that did not change
     in between; a record whose activity moves past the cursor between pages is searched
     on the next fresh query, not on this one.
+
+    `searched` and `total` say how far through the library this page reached (records,
+    counted from the newest), so the page can show how much of a search is done.
     """
     terms = [t.lower() for t in query.split() if t]
     if not terms:
-        return {"hits": [], "next": None}
+        return {"hits": [], "next": None, "searched": 0, "total": 0}
     ordered = _search_order()
+    total = len(ordered)
     if cursor:
         after = _decode_search_cursor(cursor)
         if after is None:
@@ -3663,7 +3667,7 @@ def search_sessions_page(query: str, limit: int, cursor=None):
         if spent >= SEARCH_PAGE_MAX_S or (hits and spent >= SEARCH_PAGE_SOON_S):
             break
     nxt = _encode_search_cursor(*ordered[start - 1]) if start < len(ordered) else None
-    return {"hits": hits, "next": nxt}
+    return {"hits": hits, "next": nxt, "searched": total - len(ordered) + start, "total": total}
 
 
 _PI_PATH_MEMO = {}
