@@ -23,6 +23,8 @@ the raw-file one and writes nothing) and the same ripgrep line stream
 
 `tests/test_search_engine_entry_point.py` fails if anything outside the engine matches
 message text, decides what a record's message is, or defines a source-level `search()`.
+`tests/test_search_contract.py` runs every query of its table through the CLI as well and
+requires the same sessions as the dashboard.
 
 ## Rationale
 
@@ -58,15 +60,34 @@ visible choice, left for the maintainer to decide rather than converged silently
 
 1. **Session id.** On the dashboard, a term found in the session id returns the session
    even when other terms are missing. In the CLI the id is one more metadata field that
-   counts towards AND.
+   counts towards AND. Both now keep a file whose id, file name or title holds a term
+   before the content prefilter can skip it (`server._named_by_terms`). The CLI used to
+   skip such a file, so a pasted id could miss a session whose text never repeats it.
 2. **Metadata fields.** The CLI also counts the slug, project path and file path towards
    AND; the dashboard counts only the title and the id.
 3. **Snippet shape.** The dashboard keeps per-source labels and windows (`_dashboard_snippet`):
    60 characters each side for Claude, Kimi, Antigravity and Codex, a raw slice per term for
    Pi, 320 characters for Devin. The CLI uses one window (90 before, 260 after) for all.
 
-One difference was removed: the dashboard counted only the first term found in queued
-text towards AND. It now counts every term, as the CLI always did.
+One difference was removed: text typed into Claude's queue. The CLI, and the reader,
+use it only while no delivered copy of it exists; once it is delivered, the delivered
+record is what counts. The dashboard instead counted the first term it found in queued text
+towards AND straight away, whatever the delivered copy turned out to be. Both surfaces now
+follow the CLI and the reader. This changes results both ways:
+
+- **Gained:** a session whose queued text holds two terms is found. Before, the dashboard
+  counted only the first one.
+- **Lost:** a session whose only copy of a term was in queued text whose delivered copy
+  is not speech. On this library that was 2,541 deliveries marked `origin.kind: peer`,
+  sub-agent hand-backs and teammate messages, which the reader does not show as anyone's
+  turn. The merge gate's one lost session (`deploy staging`) is of this kind: the second
+  word appeared only in a sub-agent's report.
+
+The same library scan found 44 deliveries from older clients (2.1.10 to 2.1.29) with
+`commandMode: prompt` and no `origin` at all, almost certainly a person's words typed
+while the agent was busy. `normalize_record` does not treat them as human, so the reader
+hides them too, and the CLI never found them. They belong in the human-turn rule, where
+the reader, the counts and search get them together; that is a separate change.
 
 ## Alternatives rejected
 
@@ -80,9 +101,19 @@ text towards AND. It now counts every term, as the CLI always did.
 
 ## Evidence
 
-- `scripts/search_bench.py compare --baseline origin/staging` (both changes): see the pull
-  request. Results identical for the dashboard and the CLI; the CLI speed change is
-  recorded in the main checkout's `_private/search-bench/history.jsonl`.
+- `scripts/search_bench.py compare --baseline origin/staging` (22c3c46), both changes, run
+  on a copy of the maintainer's library (about 25 minutes, machine load around 20):
+  - Dashboard first page: typical ratio 0.99x. Whole library: 1.01x.
+  - Agent CLI: typical ratio 0.83x. Two words 136 s to 71 s, a rare word 48 s to 22 s, a
+    Chinese phrase 58 s to 40 s. These times are inflated by the load; the ratios hold.
+  - Results: every fixed query returned the same sessions and snippets on the dashboard and
+    in the CLI, except `deploy staging` on the dashboard: 81 to 85 sessions, 5 gained and 1
+    lost, all explained by the queue rule above. The gate exits 1 on any loss by design;
+    this one is the declared change.
+  - Raw run: the main checkout's `_private/search-bench/runs/20261211T093715-compare.json`.
+- A separate old-versus-new CLI comparison covered `--role`, `--source` for every client,
+  `--project`, `--since`, `--include-subagents`, pasted session ids (Claude, Codex, full
+  and short) and a two-word query from a Codex continuation. Results: see the pull request.
 - `tests/test_search_contract.py`: fast, whole-file and raw-prefilter paths agree.
 - `tests/test_logbook_search_speed.py`: the CLI reads through the line stream, and its
   answer equals the whole-file answer.

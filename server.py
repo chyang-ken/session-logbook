@@ -3660,6 +3660,19 @@ def _chain_term_hits(terms, files_by_path, prefilter=None):
     return term_hits
 
 
+def _named_by_terms(meta, path, terms):
+    """Whether a term is in the session's id, file name or title, which file content may lack.
+
+    The file prefilter searches content, so a session found only by a pasted id or by its
+    title would be skipped. The dashboard and the Agent CLI both keep such a file; the
+    session matcher then decides. meta may be {} when no scan entry exists.
+    """
+    id_blob = (str(meta.get("id") or "") + " " + path.stem).lower()
+    title_blob = (str(meta.get("custom_title") or "") + " "
+                  + str(_state.get(meta.get("id"), {}).get("title_override") or "")).lower()
+    return any(t in id_blob or t in title_blob for t in terms)
+
+
 def _line_entries(candidates, inherited, chains):
     """How each candidate session is read when lines are streamed: (entries, line_chains).
 
@@ -3722,19 +3735,8 @@ def _search_slice(terms, ordered):
         if passed is None:
             passed = (is_devin or jsonl_path in inherited or prefiltered is None
                       or str(jsonl_path) in prefiltered)
-        if not passed:
-            # Content does not contain all terms. The only exception is a term matching the
-            # session id itself, because rg searches content and does not cover pure id-substring
-            # search. Use meta.id plus filename stem as an id fallback, covering Claude
-            # (id=stem) and Codex (id in meta). Prefer one extra downstream check over skipping
-            # a true hit.
-            id_blob = (meta.get("id", "") + " " + jsonl_path.stem).lower()
-            title_blob = (
-                str(meta.get("custom_title") or "") + " "
-                + str(_state.get(meta.get("id"), {}).get("title_override") or "")
-            ).lower()
-            if not any(t in id_blob or t in title_blob for t in terms):
-                continue
+        if not passed and not _named_by_terms(meta, jsonl_path, terms):
+            continue
         candidates.append((meta, jsonl_path))
 
     # Read only the lines that contain a term instead of whole files, whose size is

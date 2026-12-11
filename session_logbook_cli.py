@@ -482,7 +482,8 @@ def search_sessions(
                 and prefiltered is not None
                 and str(path) not in prefiltered
                 and str(path) not in title_prefiltered
-                and str(path) not in local_title_paths):
+                and str(path) not in local_title_paths
+                and not server._named_by_terms(scan_entries.get(str(path)) or {}, path, terms)):
             continue
         try:
             item = _read_twice(lambda: session_metadata(path, scan_entries.get(str(path))), path)
