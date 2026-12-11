@@ -48,6 +48,11 @@ TRANSCRIPT_TOOL_RESULT_MAX = 200
 # (even an extreme single 64KB line still reads at least 1 line).
 HEAD_BUFFER = 64 * 1024
 TAIL_BUFFER = 300 * 1024   # tail 300KB to find recent_msgs / stop_reason / thread_name
+# When the head holds no user message, keep reading forward for the first one, up to this
+# far into the file. Codex Desktop writes tens of KB of instructions, settings and context
+# before the person's first message; a side chat or fork adds more, so its first question
+# routinely starts past HEAD_BUFFER and the card would otherwise show none.
+FIRST_USER_SCAN_MAX = 1024 * 1024
 
 _INDEX_CACHE = {"mtime_ns": None, "data": {}}
 
@@ -308,6 +313,30 @@ def _scan_lines_for_metadata(lines, is_tail: bool):
     return out
 
 
+def _first_user_beyond_head(jsonl_path: Path) -> Optional[str]:
+    """The first user message that starts after HEAD_BUFFER, read line by line.
+
+    Lines that ended inside the head were already scanned. Stops at the first user message
+    or at FIRST_USER_SCAN_MAX, so a file whose opening is all tool output costs at most that.
+    """
+    read = 0
+    try:
+        with open(jsonl_path, "rb") as f:
+            while read < FIRST_USER_SCAN_MAX:
+                raw = f.readline()
+                if not raw:
+                    break
+                read += len(raw)
+                if read <= HEAD_BUFFER:
+                    continue
+                info = _scan_lines_for_metadata([raw.decode("utf-8", errors="replace")], is_tail=False)
+                if info["first_user"]:
+                    return info["first_user"]
+    except OSError:
+        pass
+    return None
+
+
 def extract_metadata(jsonl_path: Path) -> Optional[dict]:
     """Codex jsonl -> meta dict (schema aligned with Claude + extra fields).
 
@@ -360,6 +389,8 @@ def extract_metadata(jsonl_path: Path) -> Optional[dict]:
         pass
 
     head_info = _scan_lines_for_metadata(head_lines, is_tail=False)
+    if head_info["first_user"] is None and size > HEAD_BUFFER + TAIL_BUFFER:
+        head_info["first_user"] = _first_user_beyond_head(jsonl_path)
     tail_info = _scan_lines_for_metadata(tail_lines, is_tail=True)
 
     # Merge strategy:

@@ -232,6 +232,32 @@ class BranchSessionTests(unittest.TestCase):
                 self.assertEqual(card['user_turn_count'], 2)
                 branch.unlink()
 
+    def test_card_finds_the_first_question_past_a_long_opening(self):
+        """Codex Desktop writes tens of KB before the first question; a branch adds more.
+
+        The card reads a 64 KB head and a 300 KB tail. With the side chat's boundary no longer
+        standing in for a person's message, the first question has to be found past the head.
+        """
+        opening = {'type': 'response_item', 'payload': {
+            'type': 'message', 'role': 'developer',
+            'content': [{'type': 'input_text', 'text': 'Synthetic instructions. ' * 4000}]}}
+        bulk = [{'type': 'response_item', 'payload': {
+            'type': 'function_call_output', 'call_id': f'c{n}', 'output': 'x' * 40000}}
+            for n in range(10)]
+        for kind, sid in (('side_chat', BRANCH), ('plain', PAGE)):
+            with self.subTest(kind=kind):
+                rows = [opening, user(BRANCH_ASK), *bulk, assistant(BRANCH_REPLY)]
+                if kind == 'side_chat':
+                    rows.insert(0, user(BOUNDARY, turn_id='auto-compact-1', content_item_kinds=['unknown']))
+                    meta = {'forked_from_id': PARENT, 'forked_from_ordinal_exclusive': 5,
+                            'attached_thread': True}
+                    path = self.rollout('2026-01-02T15-00-00', sid, rows, base=(self.parent, 5),
+                                        meta_extra=meta)
+                else:
+                    path = self.rollout('2026-01-02T16-00-00', sid, rows)
+                self.assertGreater(path.stat().st_size, codex.HEAD_BUFFER + codex.TAIL_BUFFER)
+                self.assertEqual(codex.extract_metadata(path)['first_user_msg'], BRANCH_ASK)
+
     def test_search_finds_a_branch_by_its_own_words_only(self):
         """Words only the parent said find the parent; the boundary text finds nothing."""
         for kind in KINDS:
