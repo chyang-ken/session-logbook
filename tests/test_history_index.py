@@ -55,9 +55,15 @@ class IndexTests(fixtures.HistoryTests):
         self.addCleanup(history_index._incomplete.clear)
         contents = middle.read_bytes()
         middle.unlink()
-        self.assertEqual(history_index.segment_paths([latest], codex_history.resolve), {latest: None})
+        files = {}
+        self.assertEqual(history_index.segment_paths([latest], codex_history.resolve, files), {latest: None})
+        # The files a full read of the incomplete history draws from, for a text prefilter.
+        read = {Path(r['path']).name for r in codex_history.resolve(latest)['records']}
+        self.assertTrue(read and read <= {Path(f).name for f in files[latest]}, (read, files))
         with patch.object(codex_history, 'resolve', side_effect=AssertionError('resolved again')) as again:
-            self.assertEqual(history_index.segment_paths([latest], again), {latest: None})
+            remembered = {}
+            self.assertEqual(history_index.segment_paths([latest], again, remembered), {latest: None})
+            self.assertEqual(remembered, files)
         # The missing page comes back: the history is complete again, and is found so.
         middle.write_bytes(contents)
         found = history_index.segment_paths([latest], codex_history.resolve)[latest]

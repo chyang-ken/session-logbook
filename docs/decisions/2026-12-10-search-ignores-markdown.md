@@ -114,11 +114,17 @@ including how a running search shows its progress.
 - **First results.** One real Codex session whose parent history cannot be verified was
   never stored as a plan, so every search page resolved its whole chain again (0.85 s).
   `history_index.segment_paths` now remembers that verdict while the files of its
-  sessions are unchanged. Warm first page for common words: 2.4 s -> 1.5 s. Not done, and
-  now the main remaining cost: a continuation without a verified chain passes the text
-  prefilter unconditionally, so that session is read in full (0.85-1.2 s) on every search
-  page that reaches it, whatever the query. Fixing it means prefiltering through an
-  incomplete chain's own files or holding its messages in memory; left for its own change.
+  sessions are unchanged. Warm first page for common words: 2.4 s -> 1.5 s.
+- **Incomplete continuations are prefiltered** (third PR). A continuation without a verified
+  chain used to pass the text prefilter unconditionally and was read in full (0.85-1.2 s)
+  on every page that reached it, whatever the query. Its full read draws only from the
+  files its incomplete plan lists, so `segment_paths` now reports those files and the
+  prefilter asks them, as it asks a complete chain's pages. The Agent CLI did not prefilter
+  continuations at all: it read all 17 in full on every search (2.1-2.3 s). It now skips
+  one whose files and metadata cannot hold every term. Median first page, same copy of the
+  library, two rounds: 'deploy' 1.70 s -> 0.75 s, a Chinese phrase 1.2-1.5 s -> 0.7 s,
+  'pull/86' 1.5-1.75 s -> 0.9 s. Queries that do occur in that session still read it, as
+  they must. Continuation hits for 7 queries are identical to before.
 - **Agent CLI.** A file being written could fail the whole search ("source changed during
   indexing"). Each file is now read once more and, if it still fails, skipped with a
   warning that names it.
