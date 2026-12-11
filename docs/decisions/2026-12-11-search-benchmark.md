@@ -81,13 +81,28 @@ Markdown: 2 sessions for one phrase, 2 for another, 1 for a Chinese phrase).
 
 The benchmark also found two CLI costs, both fixed in this change:
 - A 36-character session id fell back to the per-line regex in every file.
-- Two-word queries were 10-17% slower. The split check scanned the candidate files once per
-  word (5.6 s of a 136 s search); it now scans them once for all words. Each message read
-  then built a stripped copy whenever a word was missing from it; it now builds one only
-  when the message holds inline syntax and every character of the word.
+- Two-word queries were 10-17% slower (three runs). The causes:
+  - The split check scanned the candidate files once per word (5.6 s of a 136 s search).
+    It now scans them once for all words, in the background, while the CLI reads.
+  - The continuation check runs in the background as well.
+  - Each message read built a stripped copy whenever a word was missing from it; it now
+    does so only when the message holds inline syntax and every character of the word.
 
-CLI after both fixes: see the pull request.
+  After these fixes, two-word CLI searches are 5-8% slower than before today's work
+  (alternating runs: 118.8 / 117.5 s -> 124.7 / 127.2 s). That is the cost of matching
+  words split by Markdown.
+
+In the page (browser probe, best of two per build, previews on copied state):
+
+| | before -> after |
+|---|---|
+| typing to first card | 0.41x-0.72x on five of six queries; a common word was 1.13-3.49 s before and 2.19-3.70 s after (inconclusive) |
+| typing to search finished | 0.54x-1.01x |
+| reader find, 1,224-turn conversation | common word 1.77 -> 1.66 s; rare words 0.61-0.64 -> 0.68-0.70 s |
+
+Merge gate of this change against staging b6250cf: first page 1.02x, whole library 1.00x,
+CLI 0.94x, results identical.
 
 ## Commit
 
-Filled in on merge.
+The pull request that adds `scripts/search_bench.py`.
