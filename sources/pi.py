@@ -6,7 +6,6 @@ Format: https://pi.dev/docs/latest/session-format
 """
 import json
 from sources.activity import activity_fields
-from sources import markdown_plain
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -253,25 +252,3 @@ def extract_transcript(path):
         else:
             blocks.append("## " + turn["type"].upper() + "\n" + turn["text"])
     return "\n\n".join(blocks)
-
-
-def search(path, terms, meta=None, title_override=""):
-    """Search the selected branch only; metadata and messages share AND semantics."""
-    meta = meta or extract_metadata(path) or {}
-    titles = str(meta.get("custom_title") or "") + " " + title_override
-    found = {term for term in terms if term in titles.lower()}
-    snippets = [{"text": "Session title: " + (title_override or meta.get("custom_title", "")),
-                 "role": "", "term": ""}] if found else []
-    for _, role, text in iter_messages(path):
-        hay = markdown_plain.Text(text)
-        for term in terms:
-            hit = hay.find(term)
-            if hit is None:
-                continue
-            found.add(term)
-            if len(snippets) < 3:
-                shown, pos = hit
-                snippets.append({"text": shown[max(0, pos-60):pos+len(term)+60], "role": role, "term": term})
-    if any(term in str(meta.get("id", "")).lower() for term in terms):
-        return snippets or [{"text": "Session ID: " + meta["id"], "role": "", "term": ""}]
-    return snippets if len(found) == len(terms) else []

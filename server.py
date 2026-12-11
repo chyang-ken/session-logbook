@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Session Logbook - a minimal local retrieval layer for AI-agent sessions."""
 import argparse
-import contextlib
 import json
 import hashlib
 import sqlite3
@@ -24,17 +23,15 @@ from sources import antigravity as ag_source
 from sources import anchored_transcript
 from sources import claude_events, claude_messages
 from sources.claude_text import (SYSTEM_USER_PREFIXES_EVENT, SYSTEM_USER_PREFIXES_SKIP,
-                                 anchored_user_text, assistant_search_words, human_turn_text,
-                                 human_turn_words, is_project_checkin, is_system_user_string,
-                                 matches_project_id, project_message_ids, project_wake_words,
-                                 normalize_record)
+                                 anchored_user_text, human_turn_text, is_project_checkin,
+                                 is_system_user_string, matches_project_id, normalize_record)
 from sources.activity import activity_fields, activity_time
 from sources import claude_history, claude_desktop, claude_window, history_index
 from sources import codex as codex_source
 from sources import devin as devin_source
 
 from sources import kimi as kimi_source
-from sources import markdown_plain
+from sources import markdown_plain, search_engine
 from sources import pi as pi_source
 from sources import handoff, redact
 from sources import scan_cache, search_text
@@ -2836,28 +2833,61 @@ def _search_codex_history(path, terms, metadata=None, messages=None):
     (source_path, line, role, text) in history order that must include every message
     whose text contains a term (search_sessions supplies only such messages).
     """
-    from sources import codex_history
     meta = metadata or codex_source.extract_metadata(path) or {}
     sid = meta.get('id') or ''
     title = str(_state.get(sid, {}).get('title_override') or meta.get('custom_title') or '')
     found = {term for term in terms if term in title.lower()}
     snippets = [{'text': 'Session title: ' + title, 'role': '', 'term': ''}] if found else []
-    if messages is None:
-        messages = codex_history.iter_messages(path)
-    for source_path, line, role, text in messages:
-        hay = markdown_plain.Text(text)
-        hits = [term for term in terms if hay.has(term)]
-        found.update(hits)
-        if hits and len(snippets) < SEARCH_MAX_SNIPPETS:
-            term = hits[0]
-            shown, at = hay.find(term)
-            snippets.append({'text': markdown_plain.snippet(shown, at, len(term), SEARCH_SNIPPET_CONTEXT,
-                                                            SEARCH_SNIPPET_CONTEXT),
-                'role': 'you' if role == 'user' else '', 'term': term,
-                'source_path': source_path, 'line': line})
+    stream = search_engine.messages(path, "codex", codex_messages=messages)
+    hit_terms, snippets = search_engine.scan(terms, stream, _dashboard_snippet("codex"),
+                                             snippets=snippets, limit=SEARCH_MAX_SNIPPETS)
+    found |= hit_terms
     if any(term in sid.lower() for term in terms):
         return snippets or [{'text': 'Session ID: ' + sid, 'role': '', 'term': ''}]
     return snippets if len(found) == len(terms) else []
+
+
+def _dashboard_snippet(source):
+    """How the dashboard shows one message's hit, per source (search_engine.scan formatter).
+
+    Labels and windows still differ by source here exactly as they did before the engine
+    existed; making them one is a separate, declared change.
+    """
+    def window(text, term):
+        shown, idx = text.find(term)
+        return markdown_plain.snippet(shown, idx, len(term), SEARCH_SNIPPET_CONTEXT, SEARCH_SNIPPET_CONTEXT)
+
+    if source == "codex":
+        def codex(message, text, hits):
+            return [{'text': window(text, hits[0]), 'role': 'you' if message.role == 'user' else '',
+                     'term': hits[0], 'source_path': message.path, 'line': message.line}]
+        return codex
+    if source == "pi":
+        def pi(message, text, hits):
+            out = []
+            for term in hits:
+                shown, pos = text.find(term)
+                out.append({"text": shown[max(0, pos - 60):pos + len(term) + 60], "role": message.role,
+                            "term": term})
+            return out
+        return pi
+    if source == "devin":
+        def devin(message, text, hits):
+            shown, first = search_engine.first_written(text, hits)
+            start = max(0, first - 60)
+            return [{'role': message.role, 'line': message.line, 'anchor_kind': 'N',
+                     'text': shown[start:start + 320], 'term': hits[0]}]
+        return devin
+
+    def records(message, text, hits):
+        if message.role == search_engine.QUEUED:
+            role = search_engine.QUEUED
+        elif message.role == "peer":
+            role = "peer"
+        else:
+            role = "you" if source == "claude" and message.role == "user" else ""
+        return [{"text": window(text, hits[0]), "role": role, "term": hits[0]}]
+    return records
 
 
 def _search_session(jsonl_path: Path, terms: list[str], session_meta: dict = None, lines=None):
@@ -2876,15 +2906,27 @@ def _search_session(jsonl_path: Path, terms: list[str], session_meta: dict = Non
         return _search_codex_history(jsonl_path, terms, session_meta)
     if _is_pi_path(jsonl_path):
         meta = session_meta or pi_source.extract_metadata(jsonl_path) or {}
-        return pi_source.search(jsonl_path, terms, meta,
-                                str(_state.get(meta.get("id"), {}).get("title_override") or ""))
+        title_override = str(_state.get(meta.get("id"), {}).get("title_override") or "")
+        titles = str(meta.get("custom_title") or "") + " " + title_override
+        found = {term for term in terms if term in titles.lower()}
+        snippets = [{"text": "Session title: " + (title_override or meta.get("custom_title", "")),
+                     "role": "", "term": ""}] if found else []
+        hit_terms, snippets = search_engine.scan(
+            terms, search_engine.messages(jsonl_path, "pi"), _dashboard_snippet("pi"),
+            snippets=snippets, limit=SEARCH_MAX_SNIPPETS)
+        found |= hit_terms
+        if any(term in str(meta.get("id", "")).lower() for term in terms):
+            return snippets or [{"text": "Session ID: " + meta["id"], "role": "", "term": ""}]
+        return snippets if len(found) == len(terms) else []
     # Claude filename = session id (jsonl_path.stem is the UUID). Codex filenames are
     # rollout-<date>-<uuid>.jsonl, so stem is not the ID shown on the card. Read it from
     # session_meta.payload.id, otherwise pasted Codex card IDs miss id_hit and fallback
     # snippets show the wrong Session ID.
     if devin_source.is_devin_path(jsonl_path):
         try:
-            found, snippets = devin_source.search(jsonl_path, terms)
+            found, snippets = search_engine.scan(
+                terms, search_engine.messages(jsonl_path, "devin"), _dashboard_snippet("devin"),
+                limit=SEARCH_MAX_SNIPPETS)
             sid = devin_source.extract_metadata(jsonl_path)["id"]
             custom_title = str((session_meta or {}).get("custom_title") or "")
             title_override = str(_state.get(sid, {}).get("title_override") or "")
@@ -2941,93 +2983,22 @@ def _search_session(jsonl_path: Path, terms: list[str], session_meta: dict = Non
     # escapes parse every line instead. This helps common high-frequency terms that rg
     # cannot narrow at file level but most lines still do not contain.
     prefilter_safe = not any(c in t for t in terms for c in '"\\\n\r\t')
-
-    # An Antigravity rewind abandons earlier rows inside the same file. Search the live
-    # history only, in line with the reader and with the other branching sources.
-    ag_full = ag_source.full_transcript_path(jsonl_path) if is_ag else None
-    skip_lines = (ag_source.abandoned_line_numbers(jsonl_path)
-                  if is_ag and ag_full is None else frozenset())
-
-    # Text the person typed into the queue is findable even when nothing proves the agent
-    # ever received it - losing your own words because the agent missed them is the worse
-    # failure. Its snippet is held back until the whole file has been read, because a
-    # delivered copy further down means the delivered record is the one to show. Background
-    # notifications and connection errors are not indexed: nobody searches for them, and
-    # they would drown real matches in sessions that retried a hundred times.
-    queued_hits = {}  # exact enqueued string -> pending snippets, in queue order
-    queued_delivered = {}
+    admits = markdown_plain.line_test(terms) if prefilter_safe and lines is None else None
+    source = "antigravity" if is_ag else "kimi" if kimi_source.is_kimi_path(jsonl_path) else "claude"
     # A Project worker is also known by its thread's id, which only its envelopes carry.
     project_ids = set()
-
     try:
-        with contextlib.ExitStack() as stack:
-            if ag_full is not None:
-                records = (row for _, row in ag_source.live_history(jsonl_path)[0])
-            else:
-                f = lines if lines is not None else enumerate(stack.enter_context(
-                    open(jsonl_path, "r", encoding="utf-8", errors="replace")), 1)
-                records = _matching_search_records(
-                    f, skip_lines,
-                    markdown_plain.line_test(terms) if prefilter_safe and lines is None else None)
-
-            for d in records:
-                t = d.get("type")
-                handed_over = claude_events.delivered_text(d)
-                if handed_over is not None:
-                    queued_delivered[handed_over] = queued_delivered.get(handed_over, 0) + 1
-                queued = claude_events.enqueued_text(d)
-                if queued is not None:
-                    if claude_events.is_queued_human_text(queued):
-                        _record_queued_hit(queued, terms, term_found, queued_hits)
-                    continue
-                if t == "user":
-                    project_ids |= project_message_ids(d)
-                # The same function writes the search-text sidecars, so the prefilter
-                # and this matcher read the same fields.
-                text = search_text.message_text(d)
-
-                if not text:
-                    continue
-
-                hay = markdown_plain.Text(text)
-                for term in terms:
-                    if hay.has(term):
-                        term_found.add(term)
-
-                # Find the match position and extract a snippet
-                if len(snippets) < SEARCH_MAX_SNIPPETS:
-                    for term in terms:
-                        hit = hay.find(term)
-                        if hit is not None:
-                            shown, idx = hit
-                            role = ("peer" if claude_events.project_relay_event(d) is not None
-                                    else "you" if t == "user" else "")
-                            candidate = {
-                                "text": markdown_plain.snippet(shown, idx, len(term),
-                                                               SEARCH_SNIPPET_CONTEXT,
-                                                               SEARCH_SNIPPET_CONTEXT),
-                                "role": role,
-                                "term": term,
-                            }
-                            # A Project worker that edits its reply repeats the same words;
-                            # one snippet of them is enough.
-                            if candidate not in snippets:
-                                snippets.append(candidate)
-                            break  # take one snippet per line
-
-                # Stop early once all terms are found and the snippet quota is full
-                if len(term_found) == len(terms) and len(snippets) >= SEARCH_MAX_SNIPPETS:
-                    break
-
+        stream = search_engine.messages(jsonl_path, source, lines=lines, admits=admits,
+                                        project_ids=project_ids)
+        # A Project worker that edits its reply repeats the same words; one snippet of
+        # them is enough (dedupe).
+        hit_terms, snippets = search_engine.scan(
+            terms, stream, _dashboard_snippet(source), snippets=snippets,
+            limit=SEARCH_MAX_SNIPPETS, dedupe=True, stop_when_full=True, found=term_found)
     except Exception as e:
         print(f"[warn] search read failed {jsonl_path}: {e}", file=sys.stderr)
         return []
-
-    confirmed = {id(snippet) for snippet in claude_events.confirmed_queue_entries(queued_hits, queued_delivered)}
-    for parked in queued_hits.values():
-        for snippet in parked:
-            if id(snippet) not in confirmed and len(snippets) < SEARCH_MAX_SNIPPETS:
-                snippets.append(snippet)
+    term_found |= hit_terms
 
     project_terms = {term for term in terms if matches_project_id(term, project_ids)}
     if project_terms:
@@ -3042,46 +3013,6 @@ def _search_session(jsonl_path: Path, terms: list[str], session_meta: dict = Non
     if len(term_found) < len(terms):
         return []
     return snippets
-
-
-def _matching_search_records(lines, skip_lines, admits):
-    for number, line in lines:
-        if number in skip_lines:
-            continue
-        if admits is not None and not admits(line):
-            continue
-        try:
-            yield normalize_record(json.loads(line))
-        except Exception:
-            continue
-
-
-def _snippet_around(hay, term):
-    """The SEARCH_SNIPPET_CONTEXT window around a term, with ellipses where it was cut."""
-    hit = hay.find(term)
-    if hit is None:
-        return None
-    shown, idx = hit
-    return markdown_plain.snippet(shown, idx, len(term), SEARCH_SNIPPET_CONTEXT,
-                                  SEARCH_SNIPPET_CONTEXT)
-
-
-def _record_queued_hit(queued, terms, term_found, queued_hits):
-    """Park a snippet for queued text, and count its terms towards the AND match now.
-
-    Counting immediately is safe either way: if a delivered copy turns up later it carries
-    the same words, so the session matches on the same terms whichever record is shown.
-    The snippet itself waits, because only the end of the file settles which record that is.
-    """
-    hay = markdown_plain.Text(project_wake_words(queued).strip())
-    for term in terms:
-        if hay.has(term):
-            term_found.add(term)
-            body = _snippet_around(hay, term)
-            if body is not None:
-                queued_hits.setdefault(queued, []).append({
-                    "text": body, "role": claude_events.QUEUED_INPUT_ROLE, "term": term})
-            break
 
 
 def _raw_forms(term):
@@ -3179,94 +3110,6 @@ def _rg_prefilter(terms, paths):
         if not candidate:
             break  # one term already has no intersection, so AND result is empty
     return candidate or set()
-
-
-class RipgrepFiles:
-    """`rg -l` commands started now and read later; stop() ends whatever still runs.
-
-    result() is the set of files found, None when ripgrep failed, or PENDING while it runs.
-    The commands run one after another on a daemon thread, so a caller keeps working.
-    """
-    PENDING = object()
-
-    def __init__(self, commands):
-        self._commands, self._procs, self._found = commands, [], set()
-        self._failed = self._stopped = False
-        self._done = threading.Event()
-        threading.Thread(target=self._run, name="ripgrep-files", daemon=True).start()
-
-    def _run(self):
-        try:
-            for cmd in self._commands:
-                if self._stopped:
-                    self._failed = True
-                    return
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                self._procs.append(proc)
-                out, _ = proc.communicate()
-                if proc.returncode not in (0, 1):
-                    self._failed = True
-                    return
-                self._found.update(line for line in out.decode("utf-8", "replace").splitlines() if line)
-        except OSError:
-            self._failed = True
-        finally:
-            self._done.set()
-
-    def result(self, wait=False):
-        if wait:
-            self._done.wait()
-        elif not self._done.is_set():
-            return self.PENDING
-        return None if self._failed else set(self._found)
-
-    def stop(self):
-        self._stopped = True
-        for proc in self._procs:
-            if proc.poll() is None:
-                proc.kill()
-
-
-def _rg_split_job(terms, paths):
-    """Start the split check of _rg_split_files; None when it cannot answer at all."""
-    rg_executable = _find_ripgrep()
-    if not rg_executable or not _rg_gap_ok(rg_executable):
-        return None
-    patterns = []
-    for term in terms:
-        if not markdown_plain.can_split(term):
-            continue
-        pattern = markdown_plain.split_pattern(term)
-        if pattern is None:
-            return None
-        patterns += ["-e", pattern]
-    fixed = [rg_executable, "-l", "-i", "--no-messages", *patterns, "--"]
-    fixed_bytes = sum(len(os.fsencode(arg)) + 1 for arg in fixed)
-    batch, batch_bytes, commands = [], fixed_bytes, []
-    for path_str in (str(p) for p in paths) if patterns else ():
-        arg_bytes = len(os.fsencode(path_str)) + 1
-        if batch and batch_bytes + arg_bytes > RIPGREP_ARG_CHUNK_BYTES:
-            commands.append([*fixed, *batch])
-            batch, batch_bytes = [], fixed_bytes
-        batch.append(path_str)
-        batch_bytes += arg_bytes
-    if batch:
-        commands.append([*fixed, *batch])
-    return RipgrepFiles(commands)
-
-
-def _rg_split_files(terms, paths):
-    """Paths in which some term may occur split by Markdown syntax; None when unknown.
-
-    One ripgrep pass with every term's markdown_plain.split_pattern (a file with a split in
-    any of them counts, even if it lacks another term). A file outside the result can hold
-    a term only as written, so the Agent CLI tests its lines with the cheaper as-written
-    test. None - ripgrep missing or failing, or a term too long for the pattern - means
-    every file keeps the full test. The CLI starts it with _rg_split_job and reads it
-    later, so the scan overlaps its own reading.
-    """
-    job = _rg_split_job(terms, paths)
-    return None if job is None else job.result(wait=True)
 
 
 def _search_text_dir():
@@ -3515,14 +3358,23 @@ def _codex_long_line(path, offset):
     return line[:-1] if line.endswith(b"\n") else line
 
 
-def _search_by_matching_lines(terms, entries, chains):
-    """Search entries using only lines that contain a term; return {path: snippets}.
+def _search_by_matching_lines(terms, entries, chains, read=None):
+    """Search entries using only lines that contain a term; return {path: read's result}.
 
     entries: [(meta, jsonl_path, kind)] with kind "generic", "codex" or "full".
     chains: {str(codex path): [(resolved file, last line or None)]} in history order.
-    Every candidate file is streamed: a session may match one term by title or id and
-    another in content. A file ripgrep reports in two separate blocks is read in full.
+    read(meta, jsonl_path, lines=None, codex_messages=None) searches one session: from the
+    given lines (generic), the given Codex messages, or the whole file when neither is
+    given. The dashboard's read is _search_session / _search_codex_history; the Agent CLI
+    passes its own, so both select lines the same way. Every candidate file is streamed: a
+    session may match one term by title or id and another in content. A file ripgrep
+    reports in two separate blocks is read in full.
     """
+    if read is None:
+        def read(meta, jsonl_path, lines=None, codex_messages=None):
+            if codex_messages is not None:
+                return _search_codex_history(jsonl_path, terms, meta, messages=codex_messages)
+            return _search_session(jsonl_path, terms, meta, lines=lines)
     by_path = {str(path): (meta, path) for meta, path, kind in entries if kind == "generic"}
     codex_files = {f for chain in chains.values() for f, _ in chain}
     stream_files = sorted(set(by_path) | codex_files)
@@ -3565,7 +3417,7 @@ def _search_by_matching_lines(terms, entries, chains):
             meta, jsonl_path = by_path[path]
             rows = ((number, raw.decode("utf-8", "replace"))
                     for _, number, _, raw in same_file() if raw is not None)
-            results[path] = _search_session(jsonl_path, terms, meta, lines=rows)
+            results[path] = read(meta, jsonl_path, lines=rows)
             for _ in same_file():  # drain lines left after an early stop
                 pass
         else:
@@ -3584,7 +3436,7 @@ def _search_by_matching_lines(terms, entries, chains):
                 if offset + len(raw) + 1 > sizes[path]:
                     continue
                 message = _codex_message(raw)
-                if message and any(markdown_plain.Text(message[1]).has(term) for term in terms):
+                if message and search_engine.holds_any(message[1], terms):
                     codex_hits.setdefault(path, []).append((number, *message))
 
     if failure:
@@ -3592,15 +3444,15 @@ def _search_by_matching_lines(terms, entries, chains):
     for path in reread:
         if path in by_path:
             meta, jsonl_path = by_path[path]
-            results[path] = _search_session(jsonl_path, terms, meta)
+            results[path] = read(meta, jsonl_path)
     for meta, jsonl_path, kind in entries:
         key = str(jsonl_path)
         if kind == "generic" and key not in results:
-            results[key] = _search_session(jsonl_path, terms, meta, lines=[])
+            results[key] = read(meta, jsonl_path, lines=[])
         elif kind == "codex":
             chain = chains[key]
             if any(f in reread for f, _ in chain):
-                results[key] = _search_session(jsonl_path, terms, meta)
+                results[key] = read(meta, jsonl_path)
                 continue
             # A branch's parent pages belong to the parent: search only this session's own.
             own_id = (_codex_head_meta(jsonl_path) or {}).get("id")
@@ -3609,9 +3461,9 @@ def _search_by_matching_lines(terms, entries, chains):
                         if own_id is None or (_codex_head_meta(Path(f)) or {}).get("id") == own_id
                         for number, role, text in codex_hits.get(f, ())
                         if last is None or number <= last]
-            results[key] = _search_codex_history(jsonl_path, terms, meta, messages=messages)
+            results[key] = read(meta, jsonl_path, codex_messages=messages)
         elif kind == "full":
-            results[key] = _search_session(jsonl_path, terms, meta)
+            results[key] = read(meta, jsonl_path)
     return results
 
 
@@ -3790,17 +3642,67 @@ def _continuation_files(paths):
     return chains, files
 
 
-def _chain_term_hits(terms, files_by_path):
-    """Search each term across the physical files of this slice's continuations."""
+def _chain_term_hits(terms, files_by_path, prefilter=None):
+    """Search each term across the physical files of this slice's continuations.
+
+    A list of file sets, one per term, or None when the prefilter cannot answer. The Agent
+    CLI passes the raw-file prefilter (_rg_prefilter), which writes nothing.
+    """
+    prefilter = prefilter or _text_prefilter
     chain_files = sorted({f for files in files_by_path.values() for f in files})
     term_hits = []
     for term in terms:
-        hits = _text_prefilter([term], [Path(f) for f in chain_files]) if chain_files else set()
+        hits = prefilter([term], [Path(f) for f in chain_files]) if chain_files else set()
         if hits is None:
             term_hits = None
             break
         term_hits.append(hits)
     return term_hits
+
+
+def _named_by_terms(meta, path, terms):
+    """Whether a term is in the session's id, file name or title, which file content may lack.
+
+    The file prefilter searches content, so a session found only by a pasted id or by its
+    title would be skipped. The dashboard and the Agent CLI both keep such a file; the
+    session matcher then decides. meta may be {} when no scan entry exists.
+    """
+    id_blob = (str(meta.get("id") or "") + " " + path.stem).lower()
+    title_blob = (str(meta.get("custom_title") or "") + " "
+                  + str(_state.get(meta.get("id"), {}).get("title_override") or "")).lower()
+    return any(t in id_blob or t in title_blob for t in terms)
+
+
+def _line_entries(candidates, inherited, chains):
+    """How each candidate session is read when lines are streamed: (entries, line_chains).
+
+    The input of _search_by_matching_lines, for the dashboard and the Agent CLI alike.
+    candidates: [(meta, path)]; inherited: the Codex continuations among them; chains:
+    _continuation_files' chains. Claude, Kimi and Antigravity are read line by line from
+    ripgrep ("generic"); Codex through its history's pages ("codex"); Pi, Devin, an
+    Antigravity log with a full transcript beside it and a continuation whose pages are
+    unknown are read whole ("full").
+    """
+    entries, line_chains = [], {}
+    for meta, jsonl_path in candidates:
+        key = str(jsonl_path)
+        if (devin_source.is_devin_path(jsonl_path) or _is_pi_path(jsonl_path)
+                or (meta.get("source") == "antigravity"
+                    and ag_source.full_transcript_path(jsonl_path) is not None)):
+            entries.append((meta, jsonl_path, "full"))
+        elif codex_source.is_codex_path(jsonl_path):
+            if jsonl_path in inherited:
+                chain = chains.get(jsonl_path)
+                if not chain:
+                    entries.append((meta, jsonl_path, "full"))
+                    continue
+                line_chains[key] = [(f, last) for f, last in chain[:-1]] + [(chain[-1][0], None)]
+            else:
+                line_chains[key] = [(str(jsonl_path.resolve()), None)]
+            entries.append((meta, jsonl_path, "codex"))
+        else:
+            entries.append((meta, jsonl_path, "generic"))
+    return entries, line_chains
 
 
 def _search_slice(terms, ordered):
@@ -3833,19 +3735,8 @@ def _search_slice(terms, ordered):
         if passed is None:
             passed = (is_devin or jsonl_path in inherited or prefiltered is None
                       or str(jsonl_path) in prefiltered)
-        if not passed:
-            # Content does not contain all terms. The only exception is a term matching the
-            # session id itself, because rg searches content and does not cover pure id-substring
-            # search. Use meta.id plus filename stem as an id fallback, covering Claude
-            # (id=stem) and Codex (id in meta). Prefer one extra downstream check over skipping
-            # a true hit.
-            id_blob = (meta.get("id", "") + " " + jsonl_path.stem).lower()
-            title_blob = (
-                str(meta.get("custom_title") or "") + " "
-                + str(_state.get(meta.get("id"), {}).get("title_override") or "")
-            ).lower()
-            if not any(t in id_blob or t in title_blob for t in terms):
-                continue
+        if not passed and not _named_by_terms(meta, jsonl_path, terms):
+            continue
         candidates.append((meta, jsonl_path))
 
     # Read only the lines that contain a term instead of whole files, whose size is
@@ -3854,25 +3745,7 @@ def _search_slice(terms, ordered):
     found = None
     line_mode = prefiltered is not None
     if line_mode:
-        entries, line_chains = [], {}
-        for meta, jsonl_path in candidates:
-            key = str(jsonl_path)
-            if (devin_source.is_devin_path(jsonl_path) or _is_pi_path(jsonl_path)
-                    or (meta.get("source") == "antigravity"
-                        and ag_source.full_transcript_path(jsonl_path) is not None)):
-                entries.append((meta, jsonl_path, "full"))
-            elif codex_source.is_codex_path(jsonl_path):
-                if jsonl_path in inherited:
-                    chain = chains.get(jsonl_path)
-                    if not chain:
-                        entries.append((meta, jsonl_path, "full"))
-                        continue
-                    line_chains[key] = [(f, last) for f, last in chain[:-1]] + [(chain[-1][0], None)]
-                else:
-                    line_chains[key] = [(str(jsonl_path.resolve()), None)]
-                entries.append((meta, jsonl_path, "codex"))
-            else:
-                entries.append((meta, jsonl_path, "generic"))
+        entries, line_chains = _line_entries(candidates, inherited, chains)
         try:
             found = _search_by_matching_lines(terms, entries, line_chains)
         except RuntimeError as e:

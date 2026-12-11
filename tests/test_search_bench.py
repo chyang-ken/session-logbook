@@ -93,6 +93,24 @@ class StatisticsTests(unittest.TestCase):
         self.assertEqual(bench.result_failures(gained, allow_result_changes=False), ["q"])
 
 
+class CliAnswerTests(unittest.TestCase):
+    def test_the_digest_covers_every_snippet_and_nothing_volatile(self):
+        hit = {"id": "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa", "jsonl_path": "/nonexistent/a.jsonl",
+               "mtime_iso": "2026-12-11T00:00:00Z", "size": 10,
+               "snippets": [{"text": "a refactor plan", "role": "user", "line": 3,
+                             "source_path": "/nonexistent/a.jsonl"}]}
+        answer = bench.cli_answer([hit])
+        results = answer["results"]
+        self.assertEqual(answer["mtimes"], {hit["id"]: None})
+        moved = dict(hit, mtime_iso="2026-12-12T00:00:00Z", size=99)
+        self.assertEqual(bench.cli_answer([moved])["results"], results)
+        for field, value in (("text", "a refactor"), ("role", "assistant"), ("line", 4),
+                             ("source_path", "/nonexistent/b.jsonl")):
+            with self.subTest(field=field):
+                changed = dict(hit, snippets=[dict(hit["snippets"][0], **{field: value})])
+                self.assertNotEqual(bench.cli_answer([changed])["results"], results)
+
+
 class HistoryTests(unittest.TestCase):
     def test_report_lines_up_runs_and_queries(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -148,6 +148,15 @@ class SearchContractTests(unittest.TestCase):
             claude_assistant([{"type": "tool_use", "id": "projectreply", "name": "mcp__hearthbot__reply",
                                "input": {"text": "Project answer " + "detail " * 30 + "projectanswerterminus"}}],
                              "2026-01-01T00:00:09Z"),
+            # A sub-agent's report reaches the session through the queue. Delivered, it is
+            # marked as a peer's words, not the person's: the reader shows no turn for it.
+            {"type": "queue-operation", "operation": "enqueue", "content": "handbackneedle report"},
+            {"type": "attachment", "timestamp": "2026-01-01T00:00:10Z",
+             "attachment": {"type": "queued_command", "commandMode": "prompt",
+                            "origin": {"kind": "peer", "handback": True},
+                            "prompt": "handbackneedle report"}},
+            # Queued text nothing delivered: every term in it counts.
+            {"type": "queue-operation", "operation": "enqueue", "content": "queuefirstneedle queuesecondneedle"},
         ] + [claude_user(f"repeat marker {i}", f"2026-01-01T00:01:0{i}Z") for i in range(5)]
         (project / f"{CLAUDE_A}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows_a))
         rows_b = [
@@ -270,56 +279,69 @@ class SearchContractTests(unittest.TestCase):
         paths = [Path(m["jsonl_path"]) for m in server._cache.values()]
         self.assertTrue(any(p.parent.parent == self.root / "claude" for p in paths))
 
+    QUERY_TABLE = [
+        # (query, expected ids in activity order, why)
+        ("deploy the widget", [CLAUDE_A], "multi-term AND inside one message, case-insensitive"),
+        ("WIDGET", [CODEX_PLAIN, CLAUDE_A, CLAUDE_B, DEVIN], "every source with the word, newest first"),
+        ("launch.json", [], "tool input is not message text"),
+        ("toolonlyneedle", [], "tool output is not message text"),
+        ("interruptneedle criteria", [CLAUDE_A], "delivered human interruption is searchable"),
+        ("peerattachmentneedle report", [CLAUDE_A], "delivered mid-turn Project peer message"),
+        ("<gate>", [CLAUDE_A], "Project relay HTML entities are decoded before matching"),
+        ("R&D", [CLAUDE_A], "a Project peer phrase split by an HTML entity is searchable"),
+        ("peeruserneedle report", [CLAUDE_A], "Project peer message filed under the user role"),
+        ("undeliveredpeerneedle", [], "peer queue bookkeeping is not a delivered message"),
+        ("projectanswerterminus", [CLAUDE_A], "the end of a Project reply is searchable"),
+        ("unsentqueueonly", [CLAUDE_A], "a queue entry nothing confirmed delivered is still findable"),
+        ("handbackneedle", [], "a sub-agent's report delivered through the queue is nobody's turn"),
+        ("queuefirstneedle queuesecondneedle", [CLAUDE_A], "every term of undelivered queued text counts"),
+        ("codextoolonly", [], "Codex tool output is not message text"),
+        ("sessionid", [CLAUDE_A], "key-like text inside a message still matches"),
+        ("parentuuid", [], "JSON keys never match"),
+        ("billing retry", [CLAUDE_B], "one term by personal title, one in content"),
+        ("bbbbbbbb-2222", [CLAUDE_B], "session id substring"),
+        ("inherited goal", [CODEX_PAGED], "Codex continuation includes the inherited page"),
+        ("continued page", [CODEX_PAGED], "Codex continuation's own page"),
+        ("replaced branch tail", [], "text after the inherited boundary is excluded"),
+        ("lantern schedule", [CODEX_TRUNK], "a fork or side chat's inherited part is the trunk's"),
+        ("lantern colors", [CODEX_FORK], "a user fork's own words"),
+        ("lantern sizes", [CODEX_SIDE], "a side chat's own words"),
+        ("lantern", [CODEX_SIDE, CODEX_FORK, CODEX_TRUNK], "every session that says it, newest first"),
+        ("side conversation boundary", [], "Codex's side-chat harness text is nobody's words"),
+        ("small web dashboard", [KIMI_A], "Kimi"),
+        ("run the tests", [KIMI_B], "Kimi second session"),
+        ("hello world", [AG_B], "Antigravity"),
+        ("liveneedle", [AG_REWOUND], "Antigravity live branch after an in-file rewind"),
+        ("companionneedle answering", [AG_REWOUND], "Antigravity terms across both logs"),
+        ("abandonedneedle", [], "rows an Antigravity rewind abandoned are not searchable"),
+        ("orchard", [PI, CODEX_PAGED], "Pi and Codex both mention it"),
+        ("devin widget audit", [DEVIN], "Devin"),
+        ("widget payment", [CLAUDE_B], "AND across messages of one session only"),
+        ("zzqxv-nothing", [], "no match"),
+        ("logbooksearchtext", [], "a sidecar's own header never matches"),
+        ("\u90e8", [CLAUDE_B], "a one-character CJK query"),
+        ("\u90e8\u7f72", [CLAUDE_B], "a two-character CJK query"),
+        ("unfinishedneedle", [CLAUDE_B], "a final record still being written is searchable"),
+        (PROJECT_THREAD, [CLAUDE_B], "a Project thread id from a wake envelope"),
+    ]
+
     def test_query_table(self):
-        cases = [
-            # (query, expected ids in activity order, why)
-            ("deploy the widget", [CLAUDE_A], "multi-term AND inside one message, case-insensitive"),
-            ("WIDGET", [CODEX_PLAIN, CLAUDE_A, CLAUDE_B, DEVIN], "every source with the word, newest first"),
-            ("launch.json", [], "tool input is not message text"),
-            ("toolonlyneedle", [], "tool output is not message text"),
-            ("interruptneedle criteria", [CLAUDE_A], "delivered human interruption is searchable"),
-            ("peerattachmentneedle report", [CLAUDE_A], "delivered mid-turn Project peer message"),
-            ("<gate>", [CLAUDE_A], "Project relay HTML entities are decoded before matching"),
-            ("R&D", [CLAUDE_A], "a Project peer phrase split by an HTML entity is searchable"),
-            ("peeruserneedle report", [CLAUDE_A], "Project peer message filed under the user role"),
-            ("undeliveredpeerneedle", [], "peer queue bookkeeping is not a delivered message"),
-            ("projectanswerterminus", [CLAUDE_A], "the end of a Project reply is searchable"),
-            ("unsentqueueonly", [CLAUDE_A], "a queue entry nothing confirmed delivered is still findable"),
-            ("codextoolonly", [], "Codex tool output is not message text"),
-            ("sessionid", [CLAUDE_A], "key-like text inside a message still matches"),
-            ("parentuuid", [], "JSON keys never match"),
-            ("billing retry", [CLAUDE_B], "one term by personal title, one in content"),
-            ("bbbbbbbb-2222", [CLAUDE_B], "session id substring"),
-            ("inherited goal", [CODEX_PAGED], "Codex continuation includes the inherited page"),
-            ("continued page", [CODEX_PAGED], "Codex continuation's own page"),
-            ("replaced branch tail", [], "text after the inherited boundary is excluded"),
-            ("lantern schedule", [CODEX_TRUNK], "a fork or side chat's inherited part is the trunk's"),
-            ("lantern colors", [CODEX_FORK], "a user fork's own words"),
-            ("lantern sizes", [CODEX_SIDE], "a side chat's own words"),
-            ("lantern", [CODEX_SIDE, CODEX_FORK, CODEX_TRUNK], "every session that says it, newest first"),
-            ("side conversation boundary", [], "Codex's side-chat harness text is nobody's words"),
-            ("small web dashboard", [KIMI_A], "Kimi"),
-            ("run the tests", [KIMI_B], "Kimi second session"),
-            ("hello world", [AG_B], "Antigravity"),
-            ("liveneedle", [AG_REWOUND], "Antigravity live branch after an in-file rewind"),
-            ("companionneedle answering", [AG_REWOUND], "Antigravity terms across both logs"),
-            ("abandonedneedle", [], "rows an Antigravity rewind abandoned are not searchable"),
-            ("orchard", [PI, CODEX_PAGED], "Pi and Codex both mention it"),
-            ("devin widget audit", [DEVIN], "Devin"),
-            ("widget payment", [CLAUDE_B], "AND across messages of one session only"),
-            ("zzqxv-nothing", [], "no match"),
-            ("logbooksearchtext", [], "a sidecar's own header never matches"),
-            ("\u90e8", [CLAUDE_B], "a one-character CJK query"),
-            ("\u90e8\u7f72", [CLAUDE_B], "a two-character CJK query"),
-            ("unfinishedneedle", [CLAUDE_B], "a final record still being written is searchable"),
-            (PROJECT_THREAD, [CLAUDE_B], "a Project thread id from a wake envelope"),
-        ]
-        for query, expected, why in cases:
+        for query, expected, why in self.QUERY_TABLE:
             with self.subTest(query=query, why=why):
                 got = self.ids(query)
                 self.assertEqual([i for i in got if i in expected], expected)
                 extra = [i for i in got if i not in expected]
                 self.assertEqual(extra, [], f"unexpected sessions for {query!r}")
+
+    def test_the_agent_cli_finds_the_same_sessions(self):
+        # One engine, one line selection: the CLI and the dashboard answer every query in
+        # the table with the same sessions. A rule that differs on purpose is listed in
+        # docs/decisions/2026-12-11-one-search-engine.md and gets an exception here.
+        import session_logbook_cli as cli
+        for query, expected, why in self.QUERY_TABLE:
+            with self.subTest(query=query, why=why):
+                got = {hit["id"] for hit in cli.search_sessions(query, limit=100, include_subagents=True)}
+                self.assertEqual(got, set(self.ids(query)))
 
     def test_project_peer_hits_keep_a_distinct_role_in_every_search_path(self):
         for query in ('peerattachmentneedle', 'peeruserneedle'):
@@ -678,7 +700,6 @@ class SearchContractTests(unittest.TestCase):
                 mock.patch.object(search_text.subprocess, "run", side_effect=run):
             for query, ids in expected.items():
                 self.assertEqual([r["id"] for r in server.search_sessions(query)], ids, query)
-            self.assertIsNone(server._rg_split_files(["widget"], [self.claude_a_path()]))
         gap = markdown_plain.GAP[:12]
         self.assertTrue(commands)
         self.assertFalse([cmd for cmd in commands if any(gap in arg for arg in cmd)])

@@ -291,7 +291,7 @@ class Build:
                 continue  # a stray print from the build, not an answer
 
     def cli(self, q):
-        return run_cli(self.checkout, q, self.env)
+        return run_cli(self.checkout, q, self.env, answer=True)
 
     def close(self):
         if self.proc and self.proc.poll() is None:
@@ -302,10 +302,30 @@ class Build:
                 self.proc.kill()
 
 
-def run_cli(checkout, q, env=None):
-    """One Agent CLI search in a fresh process: (seconds, hits, error). Retried once.
+def cli_answer(hits):
+    """The CLI's answer in the worker's shape: a digest per hit, and each file's mtime.
 
-    A run that fails reports no time: a failure is not a fast search.
+    The digest covers what a reader of the answer relies on: the session, its file and
+    every snippet (text, role, line, file). Volatile fields (times, sizes) are left out.
+    """
+    results, mtimes = {}, {}
+    for hit in hits:
+        evidence = [(s.get("text"), s.get("role"), s.get("line"), s.get("source_path"))
+                    for s in hit.get("snippets", [])]
+        results[hit["id"]] = hashlib.sha1(json.dumps([hit.get("jsonl_path"), evidence], ensure_ascii=False)
+                                          .encode()).hexdigest()[:12]
+        try:
+            mtimes[hit["id"]] = os.path.getmtime(hit.get("jsonl_path") or "")
+        except OSError:
+            mtimes[hit["id"]] = None
+    return {"results": results, "mtimes": mtimes}
+
+
+def run_cli(checkout, q, env=None, answer=False):
+    """One Agent CLI search in a fresh process: (seconds, hits, error[, answer]). Retried once.
+
+    A run that fails reports no time: a failure is not a fast search. With `answer`, the
+    fourth value is cli_answer() of the hits, for comparing two builds' results.
     """
     error = None
     for _ in (1, 2):
@@ -315,12 +335,13 @@ def run_cli(checkout, q, env=None):
         spent = time.perf_counter() - start
         if r.returncode == 0:
             try:
-                return spent, len(json.loads(r.stdout)), None
+                hits = json.loads(r.stdout)
             except ValueError:
                 error = "unreadable output"
-        else:
-            error = (r.stderr or r.stdout)[-300:]
-    return None, None, error
+                continue
+            return (spent, len(hits), None, cli_answer(hits)) if answer else (spent, len(hits), None)
+        error = (r.stderr or r.stdout)[-300:]
+    return (None, None, error, None) if answer else (None, None, error)
 
 
 def export_ref(ref, into):
@@ -356,16 +377,16 @@ def cmd_compare(args):
             answers = {}
             for build in order:
                 if sc == "cli":
-                    spent, n, error = build.cli(q["q"])
-                    answers[build.label] = {"s": spent, "n": n if error is None else "error"}
+                    spent, n, error, answer = build.cli(q["q"])
+                    answers[build.label] = {"s": spent, "n": n if error is None else "error", **(answer or {})}
                 else:
                     answers[build.label] = build.ask("first" if sc == "first-page" else "full", q["q"])
                 raw[sc][q["id"]][build.label].append(answers[build.label]["s"])
                 hits[sc][q["id"]][build.label] = answers[build.label]["n"]
-            if sc == "full" and first_round:
+            if sc in ("full", "cli") and first_round and all("results" in a for a in answers.values()):
                 found = result_differences(answers["baseline"], answers["candidate"], time.time())
                 if found:
-                    differences[q["id"]] = found
+                    differences[q["id"] if sc == "full" else "cli:" + q["id"]] = found
             print(f"  {sc:10} {q['id']:18} " + "  ".join(
                 f"{b.label} {fmt(answers[b.label]['s']):>8}" for b in (base, cand)), flush=True)
 
@@ -448,7 +469,7 @@ def print_compare(entry):
             print(f"    {qid}: " + "; ".join(f"{kind} {len(v['unexplained'])} unexplained, {len(v['moving'])} moving"
                                             for kind, v in kinds.items()))
     else:
-        print("\n  results: identical for every query (whole-library search)")
+        print("\n  results: identical for every query (whole-library search and CLI)")
     if entry["result_failures"]:
         print(f"  result changes that fail the run: {', '.join(entry['result_failures'])}")
     print(f"\n  verdict: {entry['verdict'].upper()}")

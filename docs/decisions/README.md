@@ -77,6 +77,9 @@ The nine below were written over two days by parallel branches and are best read
 - [`2026-11-30-handoff-version.md`](2026-11-30-handoff-version.md) — a session handed to a
   reader without the Agent CLI is fitted to that reader's budget without a model (recent turns
   verbatim, earlier turns condensed, every cut named); the export menu is organised by reader.
+- [`2026-12-11-one-search-engine.md`](2026-12-11-one-search-engine.md) — search has one
+  engine: one rule for what a message is, one matcher; the dashboard and the Agent CLI only
+  choose files and lines, the same way. Lists the session-level rules that still differ.
 - [`2026-12-11-search-benchmark.md`](2026-12-11-search-benchmark.md) — search speed is measured
   by `scripts/search_bench.py` with fixed queries in every scenario (first page, whole library,
   Agent CLI, in the page), gated before merge and recorded after every deploy.
