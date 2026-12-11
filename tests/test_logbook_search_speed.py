@@ -302,6 +302,28 @@ class SearchShortcutTests(unittest.TestCase):
         self.assertEqual(sorted(h["id"] for h in hits), sorted([gamma, delta]))
         self.assertEqual(hits, self.slow_search("refactor"))
 
+    def test_both_surfaces_read_sessions_from_the_streamed_lines(self):
+        # ripgrep being called proves little: a session marked to be read whole would
+        # still pass. What matters is what the engine was handed - the streamed lines for a
+        # Claude file, the streamed history messages for Codex - on both surfaces alike.
+        real = search_engine.messages
+        for surface, run in (("cli", lambda: self.search("ledger rollback")),
+                             ("dashboard", lambda: server.search_sessions("ledger rollback"))):
+            calls = []
+
+            def spy(path, source, **kwargs):
+                calls.append((str(path), source, kwargs))
+                return real(path, source, **kwargs)
+
+            with self.subTest(surface=surface), mock.patch.object(search_engine, "messages", side_effect=spy):
+                hits = run()
+                self.assertTrue({ALPHA, BETA, CODEX_ID} <= {h["id"] for h in hits})
+                read = {path: (source, kwargs) for path, source, kwargs in calls}
+                for path in (self.alpha, self.beta):
+                    self.assertEqual(read[str(path)][0], "claude")
+                    self.assertIsNotNone(read[str(path)][1].get("lines"), path)
+                self.assertIsNotNone(read[str(self.codex)][1].get("codex_messages"))
+
     def test_search_results_match_with_every_shortcut_off(self):
         for query, kwargs in (("ledger rollback", {}),
                               ("rollback", {"role": "user"}),
