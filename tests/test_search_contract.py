@@ -661,6 +661,50 @@ class SearchContractTests(unittest.TestCase):
                     mock.patch("sys.stderr"):
                 self.assertEqual(server._rg_gap_ok("/usr/bin/rg"), ok)
 
+    def test_an_incomplete_continuation_is_prefiltered_through_its_own_files(self):
+        # A continuation whose parent page no longer matches what it recorded is an
+        # incomplete history. It used to pass every prefilter and be read in full on every
+        # search; now the files its history reads decide, as for a complete chain.
+        import session_logbook_cli as cli
+        day = self.root / "codex" / "2026" / "01" / "02"
+        first = day / f"rollout-2026-01-02T01-00-00-{CODEX_PAGED}.jsonl"
+        first.write_text(first.read_text().replace("Started", "Begun!"))
+        server.scan_sessions()
+        cont = day / f"rollout-2026-01-02T02-00-00-{CODEX_PAGED}.jsonl"
+        self.assertFalse(codex_history.load(cont)["complete"])
+
+        full_reads = []
+        real = server._search_codex_history
+
+        def spy(path, terms, metadata=None, messages=None):
+            if messages is None:
+                full_reads.append(Path(path).name)
+            return real(path, terms, metadata, messages)
+
+        cli_reads = []
+        real_iter = codex_history.iter_messages
+
+        def cli_spy(path):
+            cli_reads.append(Path(path).name)
+            return real_iter(path)
+
+        cases = [("continued page", [CODEX_PAGED], True), ("inherited goal", [CODEX_PAGED], True),
+                 ("widget", [CODEX_PLAIN, CLAUDE_A, CLAUDE_B, DEVIN], False),
+                 ("zzqxv-nothing", [], False), ("dddddddd-4444", [CODEX_PAGED], True)]
+        for query, expected, read in cases:
+            with self.subTest(query=query):
+                full_reads.clear()
+                with mock.patch.object(server, "_search_codex_history", side_effect=spy):
+                    self.assertEqual(self.ids(query), expected)
+                self.assertEqual(cont.name in full_reads, read, full_reads)
+                if query.startswith("dddddddd"):
+                    continue  # the CLI does not match session ids by substring
+                cli_reads.clear()
+                with mock.patch.object(codex_history, "iter_messages", side_effect=cli_spy):
+                    hits = cli.search_sessions(query, limit=50)
+                self.assertEqual(CODEX_PAGED in [h["id"] for h in hits], CODEX_PAGED in expected)
+                self.assertEqual(cont.name in cli_reads, read, cli_reads)
+
     # ---------- search-text sidecars ----------
     def claude_a_path(self):
         return self.root / "claude" / "-Users-alice-my-app" / f"{CLAUDE_A}.jsonl"
