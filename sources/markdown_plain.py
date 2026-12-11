@@ -159,8 +159,9 @@ def raw_pattern(term):
 
 
 # split_pattern() grows with the square of the term's length; past this a caller treats
-# every file as possibly holding a split term.
-SPLIT_PATTERN_MAX = 32
+# every file as possibly holding a split term. 64 keeps a pasted session id (36) inside: its
+# pattern is about 20 KB, and ripgrep runs it over 2.6 GB in under a second.
+SPLIT_PATTERN_MAX = 64
 
 
 def can_split(term):

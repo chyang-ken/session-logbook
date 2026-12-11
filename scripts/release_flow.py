@@ -24,11 +24,16 @@ URL proves it is up) is read from a git-ignored local file, `_private/deploy.jso
 
     {"restart": ["/path/to/restart-command", "arg", "..."],
      "health_url": "http://127.0.0.1:47821/api/stats",
-     "health_timeout_s": 180}
+     "health_timeout_s": 180,
+     "after_deploy": ["python3", "scripts/search_bench.py", "live", "--quick", "--label", "{tag}"]}
 
 `health_timeout_s` is optional and defaults to `HEALTH_TIMEOUT_S` below. Raise it on a machine
 whose dashboard regularly needs longer to answer after a restart; the wait ends the moment the
 service replies, so a longer limit never slows a healthy restart down.
+
+`after_deploy` is optional: a command run in the checkout once a new deploy has been tagged,
+with `{tag}` and `{commit}` filled in. This repository uses it to record the live search
+benchmark after every deploy. Its failure is reported and never undoes or fails the deploy.
 
 Python 3.9+, standard library only. `release` shells out to the GitHub CLI (`gh`).
 """
@@ -243,7 +248,28 @@ def load_config(root: Path, path: Optional[str]) -> dict:
         raise SystemExit("release-flow: deploy config's optional `health_timeout_s` must be a "
                          "positive number of seconds")
     cfg["health_timeout_s"] = float(timeout)
+    after = cfg.get("after_deploy")
+    if after is not None and (not isinstance(after, list) or not after
+                              or not all(isinstance(a, str) for a in after)):
+        raise SystemExit("release-flow: deploy config's optional `after_deploy` must be a "
+                         "non-empty list of strings")
     return cfg
+
+
+def run_after_deploy(cfg: dict, root: Path, tag: str, head: str) -> None:
+    """The optional post-deploy command; reported, never fatal (the deploy already stands)."""
+    command = cfg.get("after_deploy")
+    if not command:
+        return
+    command = [a.replace("{tag}", tag).replace("{commit}", short(head)) for a in command]
+    print(f"release-flow: after deploy: {' '.join(command)}", flush=True)
+    try:
+        r = subprocess.run(command, cwd=root, stdin=subprocess.DEVNULL)
+    except OSError as exc:
+        print(f"release-flow: after-deploy command could not start ({exc}); the deploy stands.")
+        return
+    if r.returncode != 0:
+        print(f"release-flow: after-deploy command exited {r.returncode}; the deploy stands.")
 
 
 def wait_healthy(url: str, timeout_s: Optional[float] = None) -> bool:
@@ -322,6 +348,7 @@ def cmd_deploy(args: argparse.Namespace) -> int:
     git("tag", "-a", tag, head, "-m", msg, cwd=root)
     git("push", "--quiet", REMOTE, tag, cwd=root)
     print(f"release-flow: recorded {tag} and pushed it to {REMOTE}")
+    run_after_deploy(cfg, root, tag, head)
     return 0
 
 

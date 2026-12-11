@@ -335,6 +335,7 @@ launcher gets its own `backups/` next to its temp state file rather than no back
 | `sources/handoff.py` `fit` / `strip_anchors` | fits a rendered anchored transcript into a reader's character budget without a model: recent turns verbatim, earlier turns reduced to the user's words and the turn's last assistant message, oldest turns (never the first) dropped last; every cut is named in the output. One implementation behind `context --handoff` and the `/handoff` route. See `docs/decisions/2026-11-30-handoff-version.md` |
 | `sources/redact.py` `mask` | masks secret-shaped strings in text leaving the machine; every dashboard export route calls it, the Agent CLI does not |
 | `session_logbook_cli.py` | read-only Agent access: resolve, search, anchored handoff, incremental follow, status, and evidence expansion |
+| `scripts/search_bench.py` / `search_bench_queries.json` / `search_bench_browser.js` | the search performance benchmark: fixed queries; `compare` (baseline vs candidate on a copied state), `live` (the running service, after each deploy), the browser probe (typing to first card, reader find), `report` (the kept history in the main checkout's `_private/search-bench/`). See §9 |
 | `skills/session-logbook/` | the single Agent-facing Skill; thin routing layer over `session_logbook_cli.py` |
 | `index.html` `<style>` | all CSS (custom props in `:root`) |
 | `index.html` `stripWorktree` / `projectKey` | path normalization + grouping keys |
@@ -375,16 +376,33 @@ because a feature that works in only one of the two has shipped here before. The
 wrappers skip when Node is absent; `tests/test_conversation_identity_frontend.py` also
 carries static guards that hold with no Node at all.
 
-**Search is the primary capability; changing it has two extra gates.**
+**Search is the primary capability; changing it has three extra gates.** Speed is its first
+metric, and it is measured with fixed queries and kept as a history (`scripts/search_bench.py`).
 
+- **Performance.** Any change to search code (`server.py` search functions, `sources/search_text.py`,
+  `sources/markdown_plain.py`, the history index, the CLI `search`, the dashboard search or
+  reader find in `index.html`) runs `python3 scripts/search_bench.py compare --baseline origin/staging`
+  before merging - in the background, it takes 20-40 minutes - and puts its summary in the
+  pull request. It runs both builds on a copy of this machine's state, interleaved, over the
+  fixed queries in `scripts/search_bench_queries.json` (plus private ones in the main
+  checkout's `_private/search-bench/queries.local.json`). Scenarios: dashboard first page,
+  whole-library search, Agent CLI. It exits 1 on a regression (thresholds at the top of the
+  script) or on a lost hit; `--allow-result-changes` is for changes meant to add or change
+  hits, and never excuses a loss. A change to the page's search or reader find also runs
+  `scripts/search_bench_browser.js` (instructions at its top) on both builds.
+- **Kept history.** Every run appends to the main checkout's `_private/search-bench/history.jsonl`;
+  `python3 scripts/search_bench.py report` prints how each scenario and query moved. Each
+  deploy records the live service with `live --quick` through the deploy config's
+  `after_deploy`, and prints the change against the previous deploy. Edit a fixed query only
+  by adding a new id: changing one breaks every earlier comparison.
 - `tests/test_search_contract.py` is the behavioural contract: one synthetic corpus with
   every source, a table of queries and expected sessions, and a check that the fast
   (ripgrep line-streaming) path and the whole-file path agree and that the fast path
   really ran. New search behaviour gets a row there.
-- For any change meant to keep results identical, also run
-  `python3 scripts/search_compare.py --baseline origin/staging --queries <file>` against
-  the maintainer's real history before merging. It isolates state, cache and index, and
-  writes results to `_private/` because they contain real session data.
+- For a change meant to keep results identical, `search_bench.py compare` (without
+  `--allow-result-changes`) checks that every fixed query returns the same sessions and
+  snippets. `scripts/search_compare.py --baseline origin/staging --queries <file>` remains
+  for an ad-hoc query list.
 - A fallback that silently takes over hides fast-path bugs, because both paths return
   correct results. Tests must assert which path ran, and a deliberate break of each
   safeguard should fail them.
@@ -474,6 +492,9 @@ feature branch ──PR──► staging ──deploy──► maintainer's mach
   (`--repo` goes before the subcommand). Afterwards read the live service back yourself as well -
   the scan-cache schema on disk, and one real Session through `/api/sessions/<id>/conversation` -
   because the script's health check proves only that something answers.
+  When the deploy config has `after_deploy`, that command runs once a new deploy is tagged
+  (here: `search_bench.py live --quick --label {tag}`, recording the live search speed and
+  printing the change against the previous deploy); its failure never fails the deploy.
   The read-back waits up to `HEALTH_TIMEOUT_S` (180 s), which `_private/deploy.json` can raise or
   lower with an optional `health_timeout_s`. It is that long because a deploy that bumps
   `CACHE_SCHEMA_VERSION` makes the restarted service re-read every session file before it answers;
