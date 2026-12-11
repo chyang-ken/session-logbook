@@ -1,0 +1,24 @@
+{
+  "_doc": "One table for both halves of 'search ignores Markdown syntax': sources/markdown_plain.Text.has (Python) and hasIgnoringMarkdown in index.html. Each row: text, needle (lowercase), whether it is found.",
+  "cases": [
+    ["\u4fee\u590d**\u6027\u80fd**\u95ee\u9898", "\u4fee\u590d\u6027\u80fd\u95ee\u9898", true],
+    ["\u4fee\u590d**\u6027\u80fd**\u95ee\u9898", "\u590d\u6027", true],
+    ["fix the **re**factor", "refactor", true],
+    ["fix the **re**factor", "**re**factor", true],
+    ["call `get`Config now", "getconfig", true],
+    ["~~old~~lane", "oldlane", true],
+    ["\u53c2\u89c1[\u6587\u6863](https://example.com/guide_v2)\u7b2c\u4e09\u8282", "\u6587\u6863\u7b2c\u4e09\u8282", true],
+    ["\u53c2\u89c1[\u6587\u6863](https://example.com/guide_v2)\u7b2c\u4e09\u8282", "guide_v2", true],
+    ["![dia](https://example.com/d.png)gram", "diagram", true],
+    ["snake_case_name", "snake_case_name", true],
+    ["snake_case_name", "snakecasename", true],
+    ["re factor", "refactor", false],
+    ["Re*Factor", "refactor", true],
+    ["a.b", "a-b", false],
+    ["plain words only", "words only", true],
+    ["plain words only", "wordsonly", false],
+    ["x(y)", "x(y)", true],
+    ["say \"quoted\" words", "\"quoted\"", true],
+    ["nothing here", "zzqxv", false]
+  ]
+}

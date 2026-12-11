@@ -296,7 +296,22 @@
     display: none; pointer-events: none;
   }
   .search-wrap.searching .search-spinner { display: block; }
-  .search-wrap.searching .search-clear { display: none; }  /* during search the spinner replaces the × */
+  /* The × stays usable during a search; the spinner moves left of it. */
+  .search-wrap.searching.has-value .search-spinner { right: 30px; }
+  .search-wrap.searching.has-value .search { padding-right: 50px; }
+  /* How much of the library a running search has covered: neutral chrome, a 2px line along
+     the bottom edge of the box, filled from the newest sessions to the oldest. */
+  .search-progress {
+    /* The box is a fixed 36px tall; this sits on its inner bottom edge. */
+    position: absolute; left: 8px; right: 8px; top: 32px; height: 2px;
+    border-radius: 1px; background: var(--border-light); overflow: hidden;
+    display: none; pointer-events: none;
+  }
+  .search-wrap.searching .search-progress { display: block; }
+  .search-progress-fill {
+    height: 100%; width: 0; background: var(--text-3);
+    transition: width 0.3s ease-out;
+  }
   @keyframes search-spin { to { transform: rotate(360deg); } }
 
   /* ===== Icon consolidation: SVG replaces the scattered unicode ✕/×/▾/▸/↑/↓, with uniform size + centering ===== */
@@ -1710,6 +1725,11 @@
     color: #fff;
     box-shadow: 0 0 0 1px rgba(234, 88, 12, 0.6);
   }
+  /* One match across bold / code / link markup is several marks; join them into one block. */
+  .conv-body mark.conv-find.conv-find-cont { padding-left: 0; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+  .conv-body mark.conv-find.conv-find-more { padding-right: 0; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+  .conv-body mark.conv-find.conv-find-active.conv-find-cont,
+  .conv-body mark.conv-find.conv-find-active.conv-find-more { box-shadow: none; }
 
   /* ---------- Recent files modal ---------- */
   .files-overlay {
@@ -2506,6 +2526,7 @@
     <div class="search-wrap" id="search-wrap">
       <textarea class="search" id="search" rows="1" aria-label="Search sessions" placeholder="Search sessions" title="Search titles, messages, or session IDs. Multiple words must all match."></textarea>
       <span class="search-spinner" aria-hidden="true"></span>
+      <div class="search-progress" aria-hidden="true"><div class="search-progress-fill"></div></div>
       <button class="search-clear" id="search-clear" type="button" title="Clear search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
     </div>
     <button class="refresh-btn" id="collapse-all" type="button" title="Collapse all cards" aria-label="Collapse all cards"></button>
@@ -2623,6 +2644,7 @@ const state = {
   searchPending: false,  // pages of the current search are still being fetched
   searchHasPage: false,  // the current search's first (newest) page has arrived
   searchError: null,     // why the current search stopped early (shown with a Retry button)
+  searchProgress: null,  // {searched, total}: records the current search has covered, from the newest
   sectionOpen: _saved
     ? new Set(_saved.sectionOpen)
     : new Set(Object.entries(SECTION_DEFAULT_OPEN).filter(([, v]) => v).map(([k]) => k)),
@@ -3396,6 +3418,60 @@ function escapeHtml(s) {
     .replace(/'/g, '&#39;');
 }
 
+// ---------- Markdown-insensitive matching ----------
+// The page's half of sources/markdown_plain.py: a phrase counts as found when its characters
+// appear in order with nothing but Markdown syntax between them - the characters * _ ~ `,
+// and the [ / ![ and ](target) of a link or image. With nothing between them, that is the
+// phrase as written. This is the gap pattern search's prefilters use; reader find and branch
+// find use it to decide and to mark. tests/markdown_plain_frontend_test.js runs one table of
+// cases through this and through the Python matcher.
+const MD_GAP = '(?:[*_~`]|!?\\[|\\]\\([^()\\s]*\\))*';
+let _mdFindCache = null;
+
+// A global RegExp for `needle` (already lowercase), to run on lowercased text.
+function markdownFindRegex(needle) {
+  if (_mdFindCache?.needle !== needle) {
+    const source = Array.from(needle, c => c.replace(/[.*+?^${}()|[\]\\\/-]/g, '\\$&')).join(MD_GAP);
+    _mdFindCache = {needle, re: new RegExp(source, 'g')};
+  }
+  const re = _mdFindCache.re;
+  re.lastIndex = 0;
+  return re;
+}
+
+// Every [start, end) of `text` holding `needle` (already lowercase), as written or split by
+// Markdown syntax; in order and non-overlapping.
+function findIgnoringMarkdown(text, needle) {
+  const spans = [];
+  if (!text || !needle) return spans;
+  const lower = text.toLowerCase();
+  if (mayBeSplit(text, lower, needle)) {
+    const re = markdownFindRegex(needle);
+    for (let m; (m = re.exec(lower)); ) spans.push([m.index, m.index + m[0].length]);
+  } else {
+    // No syntax in the text, or a character of the needle missing: only a plain match can
+    // exist, and indexOf finds it much faster than the pattern (which is slow on CJK text).
+    for (let at = lower.indexOf(needle); at !== -1; at = lower.indexOf(needle, at + needle.length)) {
+      spans.push([at, at + needle.length]);
+    }
+  }
+  return spans;
+}
+
+function hasIgnoringMarkdown(text, needle) {
+  if (!text || !needle) return false;
+  const lower = text.toLowerCase();
+  return lower.includes(needle)
+    || (mayBeSplit(text, lower, needle) && markdownFindRegex(needle).test(lower));
+}
+
+const MD_SYNTAX_RE = /[*_~`\[]/;
+function mayBeSplit(text, lower, needle) {
+  if (!MD_SYNTAX_RE.test(text)) return false;
+  for (const c of needle) if (!lower.includes(c)) return false;
+  return true;
+}
+
 function highlightTerms(escapedText, query) {
   if (!query) return escapedText;
   const terms = query.split(/\s+/).filter(Boolean);
@@ -3767,13 +3843,13 @@ function renderList() {
 
   // No search results: a dedicated empty state, echoing the query term + one-click clear (distinguishing "nothing found" from "didn't search")
   if (state.q && filtered.length === 0) {
-    $count.textContent = '0 matches';
+    $count.textContent = searchCountText(0);
     if (state.searchPending) {
-      $count.textContent += state.searchHasPage ? ' · searching older…' : ' · searching…';
       // The query is already in the search box; repeating it here only crowded the line.
-      $list.innerHTML = `<div class="empty"><div class="empty-title">${state.searchHasPage ? 'Searching older sessions…' : 'Searching…'}</div></div>`;
+      const checked = searchCheckedText();
+      $list.innerHTML = `<div class="empty"><div class="empty-title">Searching…</div>${checked ? `<div class="empty-hint">${checked}</div>` : ''}</div>`;
     } else if (state.searchError) {
-      $count.textContent += ' · search failed';
+      $count.textContent = '0 matches · search failed';
       $list.innerHTML = `<div class="empty"><div class="empty-title">Search for “${escapeHtml(state.q)}” failed</div><div class="empty-hint">${escapeHtml(state.searchError)}</div><button class="empty-action" id="search-retry">Retry</button></div>`;
       document.getElementById('search-retry')?.addEventListener('click', () => startSearch(state.q));
     } else if (hiddenSuspected.length) {
@@ -3805,13 +3881,12 @@ function renderList() {
   }
 
   if (state.q) {
-    $count.textContent = filtered.length + (filtered.length === 1 ? ' match' : ' matches');
+    $count.textContent = searchCountText(filtered.length);
   } else if (feed.total === sourceTotal) {
     $count.textContent = sourceTotal + ' sessions';
   } else {
     $count.textContent = feed.total + ' / ' + sourceTotal + ' sessions';
   }
-  if (state.q && state.searchPending) $count.textContent += state.searchHasPage ? ' · searching older…' : ' · searching…';
 
   if (state.viewMode === 'timeline') {
     $list.classList.add('timeline');
@@ -4557,7 +4632,9 @@ function bindCardEvents(cards = document.querySelectorAll('.card')) {
     // Whole card opens conversation, except when clicking action buttons or copy-id
     card.addEventListener('click', (e) => {
       if (e.target.closest('[data-act]')) return;
-      openConversation(id);
+      // Opened from search results: land on the match, not at the conversation's end.
+      const find = state.q ? (state.searchHits[id] || []).find(s => s.term && !s.from_older_record)?.term : null;
+      openConversation(id, find ? {find} : {});
     });
     card.querySelector('[data-act="branches"]')?.addEventListener('click', () => openBranchTree(id));
     // Collapse toggle: only toggles this card's collapsed state. Directly toggles the class (without render()) to avoid list reflow / scroll jump.
@@ -4704,11 +4781,11 @@ function branchTitle(row) {
 }
 
 function matchingBranchKeys(rows, nodes, query) {
-  const term = query.trim().toLocaleLowerCase();
+  const term = query.trim().toLowerCase();
   if (!term) return new Set(nodes.keys());
   const visible = new Set();
   for (const row of rows) {
-    if ([branchTitle(row), row.first, row.shared, row.latest].some(text => text?.toLocaleLowerCase().includes(term))) {
+    if ([branchTitle(row), row.first, row.shared, row.latest].some(text => hasIgnoringMarkdown(text, term))) {
       for (const ancestor of branchPath(nodes, row.key)) visible.add(ancestor.key);
     }
   }
@@ -5070,7 +5147,16 @@ function openConversation(sessionId, opts = {}) {
       };
       if (opts.forkStart) afterFileList(() => jumpToFork(data));
       else if (opts.message) afterFileList(() => jumpToUserMessage(data.requested_user_index, 'The previewed message is no longer available', data));
-      else if (inWindow && data.window.part === data.window.parts) {
+      // A term the reader cannot show (one found only in a link target, say) finds nothing;
+      // the conversation then opens where it would have anyway.
+      else if (opts.find) {
+        // The conversation is painted first; on a very long one the find takes a moment.
+        afterFileList(() => requestAnimationFrame(() => setTimeout(() => {
+          if (generation !== _convLiveGeneration || seedConvFind(opts.find)) return;
+          const body = $conv.querySelector('.conv-body');
+          if (body && inWindow && data.window.part === data.window.parts) body.scrollTop = body.scrollHeight;
+        }, 0)));
+      } else if (inWindow && data.window.part === data.window.parts) {
         // A conversation saved as several files opens where it stands now, at its latest
         // message; scrolling up reads back through the earlier files.
         const body = $conv.querySelector('.conv-body');
@@ -6186,8 +6272,35 @@ function bindConvNav(body, head) {
   };
 }
 
-// In-conversation find: TreeWalker scans text nodes -> split & wrap in mark.conv-find,
-// prev/next switch active within the matches array; doesn't affect user-nav highlight.
+// In-conversation find: text nodes are joined per block (a paragraph, list item, code block),
+// so a phrase still matches across bold, code or link markup inside it, and Markdown syntax
+// shown as text (Raw mode, an unrendered message) is ignored as search ignores it. Each match
+// is wrapped in one mark.conv-find per text node it covers; prev/next step by match.
+// Doesn't affect user-nav highlight.
+const FIND_INLINE_TAGS = new Set(['A', 'ABBR', 'B', 'BDI', 'BDO', 'CITE', 'CODE', 'DATA', 'DEL',
+  'DFN', 'EM', 'I', 'INS', 'KBD', 'MARK', 'Q', 'S', 'SAMP', 'SMALL', 'SPAN', 'STRONG', 'SUB',
+  'SUP', 'TIME', 'U', 'VAR']);
+
+function findBlockOf(node, stop, memo) {
+  const parent = node.parentNode;
+  let p = memo.get(parent);
+  if (p === undefined) {
+    p = parent;
+    while (p && p !== stop && FIND_INLINE_TAGS.has(p.tagName)) p = p.parentNode;
+    memo.set(parent, p);
+  }
+  return p;
+}
+// Fill the reader's find box as if the term had been typed: the matches are marked and the
+// first one is brought into view. Opening a search result passes the term its snippet matched.
+// Returns how many matches the reader shows.
+function seedConvFind(term) {
+  const input = $conv && $conv.querySelector('#conv-find');
+  if (!input || !term || !input.findNow) return 0;
+  input.value = term;
+  return input.findNow(term);
+}
+
 function bindConvFind(body, head) {
   const $input = head.querySelector('#conv-find');
   const $cur = head.querySelector('.conv-find-pos .cur');
@@ -6199,7 +6312,7 @@ function bindConvFind(body, head) {
   const $scopeAsst = head.querySelector('#conv-find-scope-assistant');
   if (!$input) return;
 
-  let matches = [];
+  let matches = [];  // one entry per match: the marks that together show it
   let active = -1;
 
   function clearMarks() {
@@ -6228,15 +6341,15 @@ function bindConvFind(body, head) {
     // wrap-around
     i = ((i % matches.length) + matches.length) % matches.length;
     if (active >= 0 && matches[active]) {
-      matches[active].classList.remove('conv-find-active');
+      matches[active].forEach(m => m.classList.remove('conv-find-active'));
     }
     active = i;
     const cur = matches[i];
-    cur.classList.add('conv-find-active');
+    cur.forEach(m => m.classList.add('conv-find-active'));
     $cur.textContent = i + 1;
     $prev.disabled = false;
     $next.disabled = false;
-    revealConvBlock(cur, 'center');
+    revealConvBlock(cur[0], 'center');
   }
 
   function performSearch(raw) {
@@ -6270,7 +6383,7 @@ function bindConvFind(body, head) {
     materializeFolds(body);
     body.querySelectorAll('.conv-foldable').forEach(el => {
       const fullEl = el.querySelector('.fold-full');
-      if (fullEl && fullEl.textContent.toLowerCase().includes(qLower)) {
+      if (fullEl && hasIgnoringMarkdown(fullEl.textContent, qLower)) {
         el.classList.add('open');
       }
     });
@@ -6310,35 +6423,72 @@ function bindConvFind(body, head) {
         return NodeFilter.FILTER_ACCEPT;
       },
     });
-    const textNodes = [];
-    let n; while ((n = walker.nextNode())) textNodes.push(n);
+    // Join the text nodes of one block, remembering where each starts. A <br> is a line
+    // break: the text node after one starts with a newline in the joined text.
+    const afterBreak = new Set();
+    const seek = document.createTreeWalker(body, NodeFilter.SHOW_TEXT);
+    for (const br of body.querySelectorAll('br')) {
+      seek.currentNode = br;
+      const next = seek.nextNode();
+      if (next) afterBreak.add(next);
+    }
+    const blocks = [], roots = new Map();
+    let block = null;
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      const root = findBlockOf(n, body, roots);
+      if (!block || block.root !== root) blocks.push(block = {root, text: '', nodes: []});
+      else if (afterBreak.has(n)) block.text += '\n';
+      block.nodes.push({node: n, start: block.text.length});
+      block.text += n.nodeValue;
+    }
 
-    for (let node of textNodes) {
-      let text = node.nodeValue;
-      let lower = text.toLowerCase();
-      let start;
-      while ((start = lower.indexOf(qLower)) !== -1) {
-        const before = text.slice(0, start);
-        const matchTxt = text.slice(start, start + qLower.length);
-        const after = text.slice(start + qLower.length);
-        node.nodeValue = before;
-        const mark = document.createElement('mark');
-        mark.className = 'conv-find';
-        mark.textContent = matchTxt;
-        const afterNode = document.createTextNode(after);
-        const parent = node.parentNode;
-        parent.insertBefore(mark, node.nextSibling);
-        parent.insertBefore(afterNode, mark.nextSibling);
-        matches.push(mark);
-        node = afterNode;
-        text = after;
-        lower = text.toLowerCase();
+    for (const b of blocks) {
+      const spans = findIgnoringMarkdown(b.text, qLower);
+      if (!spans.length) continue;
+      // Per text node, the pieces of each match it holds; wrapped last piece first so the
+      // offsets of earlier pieces stay valid.
+      const pieces = new Map();
+      const found = spans.map(() => []);
+      spans.forEach(([from, to], k) => {
+        for (const {node, start} of b.nodes) {
+          const end = start + node.nodeValue.length;
+          if (end <= from || start >= to) continue;
+          if (!pieces.has(node)) pieces.set(node, []);
+          pieces.get(node).push([Math.max(from, start) - start, Math.min(to, end) - start, k]);
+        }
+      });
+      for (const [node, list] of pieces) {
+        for (const [a, z, k] of list.sort((x, y) => y[0] - x[0])) {
+          const middle = node.splitText(a);
+          middle.splitText(z - a);
+          const mark = document.createElement('mark');
+          mark.className = 'conv-find';
+          middle.parentNode.insertBefore(mark, middle);
+          mark.appendChild(middle);
+          found[k].unshift(mark);
+        }
+      }
+      // Pieces were wrapped node by node; restore document order within each match.
+      for (const marks of found) {
+        marks.sort((x, y) => (x.compareDocumentPosition(y) & Node.DOCUMENT_POSITION_FOLLOWING) ? -1 : 1);
+        marks.forEach((m, i) => {
+          if (i) m.classList.add('conv-find-cont');
+          if (i < marks.length - 1) m.classList.add('conv-find-more');
+        });
+        if (marks.length) matches.push(marks);
       }
     }
 
     $tot.textContent = matches.length;
     if (matches.length > 0) setActive(0);
   }
+
+  // For seedConvFind: search now rather than after the typing pause; how many matched.
+  $input.findNow = (q) => {
+    clearTimeout(debounceTimer);
+    performSearch(q);
+    return matches.length;
+  };
 
   // debounce input
   let debounceTimer = 0;
@@ -6744,6 +6894,9 @@ function applySearchHits(hits, append = false) {
     const fromOlder = entryId !== h.id;
     const list = merged[entryId] || (merged[entryId] = []);
     for (const s of (h.snippets || [])) {
+      // Records of one conversation often share their history (a fork copies it, a
+      // continued file repeats it); the same words found twice are shown once.
+      if (list.some(seen => seen.text === s.text && seen.role === s.role)) continue;
       list.push(fromOlder ? {...s, record_id: h.id, from_older_record: true} : s);
     }
   }
@@ -6784,13 +6937,40 @@ async function fetchSearchPage(url, isStale) {
   throw lastError;
 }
 
+// The count line during a search: one number, the matches found so far, and how much of
+// the library has been searched.
+function searchCountText(found) {
+  let text = found + (found === 1 ? ' match' : ' matches');
+  if (state.searchPending) {
+    const p = state.searchProgress;
+    // Never 0% once something was searched, never 100% while pages are still coming.
+    const pct = p && p.total ? Math.min(99, Math.max(1, Math.floor(100 * p.searched / p.total))) : null;
+    text += ' · searching…' + (pct === null ? '' : ' ' + pct + '%');
+  }
+  return text;
+}
+
+function searchCheckedText() {
+  const p = state.searchProgress;
+  if (!p || !p.total) return '';
+  return `${p.searched.toLocaleString('en-US')} of ${p.total.toLocaleString('en-US')} sessions checked, newest first`;
+}
+
+function syncSearchProgress() {
+  const fill = $searchWrap.querySelector?.('.search-progress-fill');
+  const p = state.searchProgress;
+  if (fill) fill.style.width = (p && p.total ? Math.min(100, 100 * p.searched / p.total) : 0) + '%';
+}
+
 async function runPagedSearch(q, isStale) {
   let cursor = null;
   let first = true;
-  let drawn = false;
+  let drawnCount = -1;  // matches the list held when it was last drawn; -1: not drawn yet
   state.searchPending = true;
   state.searchHasPage = false;
   state.searchError = null;
+  state.searchProgress = null;
+  syncSearchProgress();
   try {
     do {
       const limit = first ? SEARCH_FIRST_PAGE : SEARCH_NEXT_PAGE;
@@ -6803,18 +6983,21 @@ async function runPagedSearch(q, isStale) {
       first = false;
       state.searchHasPage = true;
       state.searchPending = !!cursor;
+      if (typeof page.total === 'number') state.searchProgress = {searched: page.searched, total: page.total};
       $searchWrap.classList.toggle('searching', !!cursor);
+      syncSearchProgress();
       // Redrawing the list costs up to a second of frozen page once it holds hundreds of
-      // cards, so the list is drawn for the first page, while it still shows nothing, and
-      // once more when the last page lands. Pages in between only update the count.
-      if (!drawn || !cursor || !$list.querySelector('.card')) {
+      // cards. Pages arrive newest first, so once a screenful (TIMELINE_BATCH cards) is
+      // drawn, later matches only land below it: the list is drawn while it is filling (and
+      // while it is still empty, so its "sessions checked" line moves), and once more when
+      // the last page lands. Other pages only update the count.
+      const found = displayedItems().filtered.length;
+      if (drawnCount < 0 || !cursor || !found || (drawnCount < TIMELINE_BATCH && found > drawnCount)) {
         render();
-        drawn = true;
+        drawnCount = found;
       } else {
         // Same count the list will show, without building the cards.
-        const found = displayedItems().filtered.length;
-        $count.textContent = $count.textContent.replace(/ · .*$/, '')
-          + ` · ${found} found so far, searching older…`;
+        $count.textContent = searchCountText(found);
       }
     } while (cursor);
     return true;
@@ -6826,6 +7009,7 @@ async function runPagedSearch(q, isStale) {
     state.searchPending = false;
     state.searchError = (err && err.message) || 'the request failed';
     $searchWrap.classList.remove('searching');
+    syncSearchProgress();
     render();
     return false;
   }
@@ -6864,7 +7048,9 @@ async function startSearch(q) {
   state.searchPending = true;
   state.searchHasPage = false;
   state.searchError = null;
+  state.searchProgress = null;
   $searchWrap.classList.add('searching');
+  syncSearchProgress();
   render();
   if (await runPagedSearch(q, isStale)) await refreshListAfterSearch(q, isStale);
 }

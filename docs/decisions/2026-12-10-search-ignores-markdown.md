@@ -92,6 +92,49 @@ whitespace, so it cannot straddle them.
   used before (`server._rg_gap_ok`), and CI installs 14.1.1 from the ripgrep release.
 - Raw output (real session ids and text) stays in the main checkout's `_private/`.
 
+## Second pass (same day): every search surface
+
+Josh asked for the reader's find box to be fixed and for search as a whole to be reviewed,
+including how a running search shows its progress.
+
+- **Reader find** joins the text nodes of a block, so a phrase spans bold, code and link
+  markup, and ignores Markdown shown as text (the source view). It uses the same gap rule
+  in JavaScript; `tests/markdown_plain_cases.json` runs one table through both halves.
+  Measured on a 1,224-turn conversation (same browser, same session):
+  common word 1.8 s -> 0.75 s, rare word 0.61 s -> 0.67 s, Chinese word 1.77 s -> 0.91 s.
+  A first version that built a character map for every block cost up to 2.9 s; the gap
+  pattern now runs only on blocks that hold syntax and every character of the phrase.
+- **Branch find** uses the same rule.
+- **Search progress.** Before: two different numbers on one line ("13 matches · 24 found
+  so far"), the list frozen at its first page for up to 16 s, no sense of how far it had
+  got, and the × hidden for the whole search. Now `/api/search` pages report `searched` /
+  `total`; the count line shows one number and a percentage, a 2px line in the box fills,
+  and the × stays. Redrawing 411 results measured 120 ms (timeline), so the list is drawn
+  while its first screenful fills: newer matches appear page by page.
+- **First results.** One real Codex session whose parent history cannot be verified was
+  never stored as a plan, so every search page resolved its whole chain again (0.85 s).
+  `history_index.segment_paths` now remembers that verdict while the files of its
+  sessions are unchanged. Warm first page for common words: 2.4 s -> 1.5 s. Not done, and
+  now the main remaining cost: a continuation without a verified chain passes the text
+  prefilter unconditionally, so that session is read in full (0.85-1.2 s) on every search
+  page that reaches it, whatever the query. Fixing it means prefiltering through an
+  incomplete chain's own files or holding its messages in memory; left for its own change.
+- **Agent CLI.** A file being written could fail the whole search ("source changed during
+  indexing"). Each file is now read once more and, if it still fails, skipped with a
+  warning that names it.
+- **Snippets** repeated across the records of one conversation show once.
+- **A search result opens the reader at its first match** (new behaviour): the find box is
+  filled with the term that snippet matched. The conversation is painted first; on the
+  1,224-turn session it shows in 0.8 s as before and the match lands at about 2.9 s, still
+  in view once previews settle. A term the reader cannot show (found only in a link
+  target) finds nothing, and the conversation opens where it normally would. As with any
+  find, a running session stops following new messages while the box holds text.
+- **Checks against `origin/staging`** on a copy of the real library: dashboard results for
+  six queries and CLI results for three are identical; scroll position holds while results
+  stream in.
+- **Files panel** name search answers in 0.01-0.12 s on large roots, so it needs no
+  progress display.
+
 ## Commit
 
-PR #87 (chyang-ken/session-logbook).
+PR #87 (chyang-ken/session-logbook); second pass: the PR that follows it.

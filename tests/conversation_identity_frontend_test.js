@@ -233,6 +233,7 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
   run(`assert.deepEqual(posted, [], 'cancelling must not write');
        assert.deepEqual(toasts, []);`);
 
+  vm.runInContext(section('// ---------- Markdown-insensitive matching ----------', 'function highlightTerms('), context);
   vm.runInContext(section('function branchRows(', 'async function openBranchTree('), context);
   run(`
     setItems([{id:'root', branch_children:true}, {id:'left', branch_parent_id:'root'},
@@ -256,6 +257,9 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
     familyMap.get('child').first = 'Original prompt';
     assert.deepEqual([...matchingBranchKeys(family,familyMap,'original PROMPT')].sort(), ['child','lost','middle']);
     assert.equal(matchingBranchKeys(family,familyMap,'absent').size,0);
+    // A preview whose words Markdown split apart is found by the words, as search finds it.
+    familyMap.get('child').first = 'Fix the **re**factor plan';
+    assert.deepEqual([...matchingBranchKeys(family,familyMap,'refactor plan')].sort(), ['child','lost','middle']);
   `);
   await run(`(async () => {
     const row = {item:{id:'now', branch_parent_id:'parent', branch_record_id:'origin',
