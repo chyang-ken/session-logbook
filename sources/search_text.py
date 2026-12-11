@@ -149,6 +149,8 @@ def codex_message(raw):
     role = payload.get("role")
     if role not in {"user", "assistant"}:
         return None
+    if role == "user" and codex_source._side_boundary(payload):
+        return None  # Codex's side-chat harness text, never a person's words
     text = codex_source._extract_text_from_message_content(payload.get("content"))
     return (role, text) if text else None
 

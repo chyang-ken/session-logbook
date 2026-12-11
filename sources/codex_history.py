@@ -157,25 +157,35 @@ def fork_lineage(meta):
     return {'session_id': parent, 'ordinal_exclusive': ordinal if type(ordinal) is int else None}
 
 
-def side_chat_lineage(meta):
-    """Describe a Codex side chat: a conversation the user opened beside another thread.
+def branch_lineage(meta):
+    """Describe a Codex branch session: a user fork or a side chat, as one kind of thing.
 
-    Codex records a side chat the way it records a user fork -- forked_from_id,
-    forked_from_ordinal_exclusive and a history_base into the parent's file -- and adds
-    attached_thread: true. Its first own record is a harness message ("Side conversation
-    boundary.") telling the model that everything before it is the parent's history, handed
-    over as reference only. A plain user fork carries no attached_thread and no boundary.
+    Both are a new session that Codex started from a point inside another one. Codex records
+    them the same way -- forked_from_id, forked_from_ordinal_exclusive and a history_base into
+    the parent's rollout -- and the new file holds only what happened after the branch point.
+    A side chat (Codex Desktop's "side conversation") adds attached_thread: true and opens
+    with a harness message ("Side conversation boundary.") telling the model the inherited
+    part is reference only; that is the whole difference, reported here as `kind`.
 
-    This is the one place that recognizes the marker. Lineage is fork_lineage()'s answer, so
-    a side chat keeps every fork field it had; only what an export presents changes (see
-    export_scope).
+    Lineage is fork_lineage()'s answer, so a sub-agent is never a branch.
     """
-    if not isinstance(meta, dict) or meta.get('attached_thread') is not True:
+    lineage = fork_lineage(meta)
+    if not lineage:
         return None
-    return fork_lineage(meta)
+    return {**lineage, 'kind': 'side_chat' if meta.get('attached_thread') is True else 'fork'}
 
 
-# Issues that describe only the parent prefix a side chat was handed, never its own records.
+def branch_sentence(branch):
+    """The one sentence every surface uses to point from a branch to the session it left."""
+    kind = 'a side chat' if branch.get('kind') == 'side_chat' else 'a fork'
+    at = branch.get('ordinal_exclusive')
+    return (f"This session is {kind} of Codex session {branch['session_id']}"
+            + (f", started at its record {at}" if at is not None else '')
+            + ". Everything before that point belongs to that session and is not included here;"
+            " open that session to read it.")
+
+
+# Issues that describe only the parent's part of a branch's history, never its own records.
 _PREFIX_ISSUES = frozenset({'unverified_parent_history', 'missing_history_segment',
                             'ambiguous_history_segment', 'missing_history_base'})
 
@@ -197,39 +207,40 @@ def _span(segment):
 
 
 def export_scope(path, history):
-    """The part of a session's effective history that an export presents as the session.
+    """The part of a session's effective history that belongs to the session itself.
 
-    Every session except a Codex side chat comes back unchanged, with side_chat None.
+    A branch session's effective history starts with the parent's records up to the branch
+    point; they belong to the parent. Exports (Markdown, anchored, handoff, CLI context /
+    follow / observe), search and the completeness a surface reports therefore use only the
+    session's own segments and point at the parent instead (branch_sentence). The reader
+    still shows the parent's part, labelled, and opens at the branch point.
 
-    A side chat's effective history starts with the parent thread's records up to the branch
-    point. Codex gives them to the side chat's model as reference only, and they can run to
-    thousands of records ahead of a few side-chat turns. Exports (Markdown, anchored, handoff,
-    CLI context / follow / observe) therefore drop every segment that belongs to another
-    session and name the parent instead; the reader keeps the full history and its own fork
-    navigation. An issue that concerns only that dropped prefix -- raised on the side chat's
-    opening page, whose first ordinal is exactly the branch point -- is moved to
-    parent_history, so a side chat whose parent cannot be found here still exports complete.
+    An issue that concerns only the parent's part -- raised on the branch's opening page,
+    whose first ordinal is exactly the branch point -- moves to parent_history, so a branch
+    whose parent is not on this machine is still complete. Every session that is not a
+    branch comes back unchanged.
 
     Works on resolve()/load() results and on history_index plans (segments with coordinates
-    and no records). Adds side_chat (the lineage) and parent_history ({'files', 'issues'}).
+    and no records). Adds `branch` (branch_lineage) and `parent_history` ({'files', 'issues'}).
     """
     from sources import codex
     sid = (codex._read_session_meta(path) or {}).get('id')
     own = [s for s in history.get('segments', ()) if sid and s.get('session_id') == sid]
-    opening, lineage = None, None
+    # A later page can omit the fork declaration; the page that carries it decides.
+    opening, branch = None, None
     for segment in own:
-        lineage = side_chat_lineage(codex._read_session_meta(segment['path']))
-        if lineage:
+        branch = branch_lineage(codex._read_session_meta(segment['path']) or {})
+        if branch:
             opening = segment
             break
-    if not lineage:
-        return {**history, 'side_chat': None}
+    if not branch:
+        return {**history, 'branch': None}
     dropped = [s for s in history['segments'] if s.get('session_id') != sid]
     meta = codex._read_session_meta(opening['path']) or {}
     base = meta.get('history_base')
-    branch = lineage['ordinal_exclusive']
-    proven_start = (type(branch) is int and _first_ordinal(opening) == branch
-                    and (not isinstance(base, dict) or base.get('end_ordinal_exclusive') == branch))
+    at = branch['ordinal_exclusive']
+    proven_start = (type(at) is int and _first_ordinal(opening) == at
+                    and (not isinstance(base, dict) or base.get('end_ordinal_exclusive') == at))
     prefix_issues = [issue for issue in history.get('issues', ())
                      if proven_start and issue.get('reason') in _PREFIX_ISSUES
                      and issue.get('path') == opening['path']]
@@ -241,7 +252,7 @@ def export_scope(path, history):
         files.append({'path': segment['path'], 'session_id': segment.get('session_id'),
                       'first_line': first, 'last_line': last})
     scoped = {**history, 'segments': own, 'issues': issues, 'complete': not issues,
-              'side_chat': lineage, 'parent_history': {'files': files, 'issues': prefix_issues}}
+              'branch': branch, 'parent_history': {'files': files, 'issues': prefix_issues}}
     if 'records' in history:
         scoped['records'] = [r for r in history['records'] if r['path'] in own_paths]
     return scoped
@@ -575,7 +586,8 @@ def references(path, history=None):
 def iter_messages(path):
     """Yield effective message text and its original physical evidence reference."""
     from sources import codex
-    history = load(path)
+    # A branch's own records only: the parent's part is found under the parent.
+    history = export_scope(path, load(path))
     for entry in history['records']:
         record = entry['record']
         payload = record.get('payload') or {}
@@ -584,6 +596,8 @@ def iter_messages(path):
         role = payload.get('role')
         if role not in {'user', 'assistant'}:
             continue
+        if role == 'user' and codex._side_boundary(payload):
+            continue  # harness text, never a person's words
         text = codex._extract_text_from_message_content(payload.get('content'))
         if text:
             yield entry['path'], entry['line'], role, text

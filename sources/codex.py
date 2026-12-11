@@ -292,6 +292,8 @@ def _scan_lines_for_metadata(lines, is_tail: bool):
             rt = p.get("type")
             if rt == "message":
                 role = p.get("role")
+                if role == "user" and _side_boundary(p):
+                    continue  # Codex's side-chat harness text, never a person's words
                 text = _extract_text_from_message_content(p.get("content"))
                 if not text:
                     continue
@@ -659,6 +661,7 @@ def extract_conversation(jsonl_path: Path) -> Optional[dict]:
         sid = meta_raw.get("id")
         if sid:
             custom_title = _load_session_index().get(sid) or None
+    scope = codex_history.export_scope(jsonl_path, history)
     return {
         "id": meta_raw.get("id"),
         "project_path": _normalize_project_path(cwd),
@@ -676,8 +679,12 @@ def extract_conversation(jsonl_path: Path) -> Optional[dict]:
         # own file is its whole record, so report who spawned it as lineage rather than
         # leaving a reader to guess at missing context.
         "spawned_from": history.get("spawned_from"),
-        "context_complete": history["complete"],
-        "history_issues": history["issues"],
+        # Completeness of this session's own records. A branch whose parent is not on this
+        # machine is complete; the missing parent is reported in parent_history instead.
+        "context_complete": scope["complete"],
+        "history_issues": scope["issues"],
+        "branch": scope.get("branch"),
+        "parent_history": scope.get("parent_history"),
         "source": "codex",
         "turns": turns,
     }
@@ -696,7 +703,7 @@ def extract_transcript(jsonl_path: Path) -> str:
         return ""
 
     from sources import codex_history
-    # A side chat exports its own records only; the header names the parent instead.
+    # A branch (fork or side chat) exports its own records only; the header points at the parent.
     history = codex_history.export_scope(jsonl_path, codex_history.load(jsonl_path))
     records = history['records']
 
@@ -813,13 +820,9 @@ def extract_transcript(jsonl_path: Path) -> str:
     header = (f"# Session {sid}\n"
               f"Project: {project_path}\n"
               f"Raw lines: {total_lines}\n")
-    side = history.get("side_chat")
-    if side:
-        at = side["ordinal_exclusive"]
-        header += (f"Side chat of Codex session {side['session_id']}"
-                   + (f" (opened at record {at})" if at is not None else "")
-                   + ". That session's earlier history was handed to this side chat as reference "
-                   "only and is not included here; open that session to read it.\n")
+    branch = history.get("branch")
+    if branch:
+        header += codex_history.branch_sentence(branch) + "\n"
     header += "\n"
     warning = "# CONTEXT_INCOMPLETE: " + json.dumps(history["issues"]) + "\n" if not history["complete"] else ""
     return warning + header + "\n".join(out_blocks)

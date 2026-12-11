@@ -32,6 +32,9 @@ CLAUDE_A = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
 CLAUDE_B = "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb"
 CODEX_PLAIN = "cccccccc-3333-4333-8333-cccccccccccc"
 CODEX_PAGED = "dddddddd-4444-4444-8444-dddddddddddd"
+CODEX_TRUNK = "ffffffff-5555-4555-8555-ffffffffffff"
+CODEX_FORK = "99999999-6666-4666-8666-999999999999"
+CODEX_SIDE = "88888888-7777-4777-8777-888888888888"
 KIMI_A = "session_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 KIMI_B = "session_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 DEVIN = "devin:devin-alpha"
@@ -165,10 +168,11 @@ class SearchContractTests(unittest.TestCase):
         day = self.root / "codex" / "2026" / "01" / "02"
         day.mkdir(parents=True)
 
-        def write(name, sid, rows, ts, base=None):
+        def write(name, sid, rows, ts, base=None, extra=None):
             meta = {"id": sid, "cwd": "/Users/alice/my-app", "timestamp": ts}
             if base:
                 meta.update(history_base=base, history_mode="paginated", session_id=sid)
+            meta.update(extra or {})
             path = day / name
             records = [{"type": "session_meta", "payload": meta}, *rows]
             path.write_text("".join(json.dumps(dict(r, ordinal=i + (base or {}).get("end_ordinal_exclusive", 0),
@@ -191,6 +195,28 @@ class SearchContractTests(unittest.TestCase):
               "2026-01-02T02:00:00Z",
               base={"thread_id": CODEX_PAGED, "end_ordinal_exclusive": 3,
                     "end_byte_offset": prefix[-1]["end"]})
+        # A user fork and a side chat of one trunk: what came before the branch point is the
+        # trunk's, so only the trunk is found by it.
+        trunk = write(f"rollout-2026-01-02T03-00-00-{CODEX_TRUNK}.jsonl", CODEX_TRUNK,
+                      [codex_message("user", "Plan the lantern schedule for the fair"),
+                       codex_message("assistant", "Drafted the lantern schedule")],
+                      "2026-01-01T03:00:00Z")
+        shared = codex_history.read_segment(trunk)[0]
+        branch_base = {"thread_id": CODEX_TRUNK, "end_ordinal_exclusive": 3,
+                       "end_byte_offset": shared[-1]["end"]}
+        write(f"rollout-2026-01-02T04-00-00-{CODEX_FORK}.jsonl", CODEX_FORK,
+              [codex_message("user", "Fork: choose the lantern colors")],
+              "2026-01-01T04:00:00Z", base=branch_base,
+              extra={"forked_from_id": CODEX_TRUNK, "forked_from_ordinal_exclusive": 3})
+        boundary = codex_message("user", "Side conversation boundary.\n\nEverything before this "
+                                         "boundary is inherited history. Reference only.")
+        boundary["payload"]["internal_chat_message_metadata_passthrough"] = {
+            "turn_id": "auto-compact-1", "content_item_kinds": ["unknown"]}
+        write(f"rollout-2026-01-02T05-00-00-{CODEX_SIDE}.jsonl", CODEX_SIDE,
+              [boundary, codex_message("user", "Side chat: how big are the lantern sizes")],
+              "2026-01-01T05:00:00Z", base=branch_base,
+              extra={"forked_from_id": CODEX_TRUNK, "forked_from_ordinal_exclusive": 3,
+                     "attached_thread": True})
 
     def write_devin(self):
         db = devin.database_path()
@@ -267,6 +293,11 @@ class SearchContractTests(unittest.TestCase):
             ("inherited goal", [CODEX_PAGED], "Codex continuation includes the inherited page"),
             ("continued page", [CODEX_PAGED], "Codex continuation's own page"),
             ("replaced branch tail", [], "text after the inherited boundary is excluded"),
+            ("lantern schedule", [CODEX_TRUNK], "a fork or side chat's inherited part is the trunk's"),
+            ("lantern colors", [CODEX_FORK], "a user fork's own words"),
+            ("lantern sizes", [CODEX_SIDE], "a side chat's own words"),
+            ("lantern", [CODEX_SIDE, CODEX_FORK, CODEX_TRUNK], "every session that says it, newest first"),
+            ("side conversation boundary", [], "Codex's side-chat harness text is nobody's words"),
             ("small web dashboard", [KIMI_A], "Kimi"),
             ("run the tests", [KIMI_B], "Kimi second session"),
             ("hello world", [AG_B], "Antigravity"),

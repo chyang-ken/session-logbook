@@ -321,8 +321,12 @@ class HistoryTests(unittest.TestCase):
         parent=self.segment('parent',[msg('Inherited constraints'),event('task_complete','parent'),msg('Parent future')],sid=PARENT)
         child=self.segment('child',[msg('Child task'),event('task_started','child')],base=(parent,3),fork=True)
         self.assertTrue(codex_history.resolve(child)['complete'])
+        # The reader shows the inherited part; an export of the fork points at the parent.
+        turns=[t.get('text') for t in codex.extract_conversation(child)['turns']]
+        self.assertIn('Inherited constraints',turns)
+        self.assertNotIn('Parent future',turns)
         text=anchored_transcript.render_codex(child)
-        self.assertIn('Inherited constraints',text)
+        self.assertNotIn('Inherited constraints',text)
         self.assertNotIn('Parent future',text)
         code,text,err=self.cli('observe',SID)
         self.assertEqual(code,0,err)
@@ -460,11 +464,14 @@ class HistoryTests(unittest.TestCase):
         history = codex_history.resolve(child)
         self.assertEqual(history['forked_from'], {'session_id': PARENT, 'ordinal_exclusive': 2})
         self.assertEqual([s['relation'] for s in history['segments']], ['inherited', 'current'])
+        # A fork's export holds its own turns and points at the parent for the rest.
         body = anchored_transcript.render_codex(child)
-        self.assertIn(f'[SOURCE {parent} INHERITED from session {PARENT}]', body)
-        self.assertIn(f'[SOURCE {child}]', body)
-        self.assertIn(f'# FORKED FROM SESSION: {PARENT} at ordinal 2',
-                      anchored_transcript.digest_header(child, 'codex'))
+        self.assertIn('Fork own turn', body)
+        self.assertNotIn('Parent turn', body)
+        self.assertNotIn('[SOURCE ', body)
+        header = anchored_transcript.digest_header(child, 'codex')
+        self.assertIn(f'# FORKED FROM SESSION: {PARENT} at ordinal 2', header)
+        self.assertIn(f'# PARENT HISTORY NOT INCLUDED: {parent} L1-L2', header)
         conversation = codex.extract_conversation(child)
         self.assertEqual(conversation['forked_from'], {'session_id': PARENT, 'ordinal_exclusive': 2})
         self.assertEqual(conversation['id'], SID)
@@ -523,7 +530,11 @@ class HistoryTests(unittest.TestCase):
         rows[0]['payload']['history_base']['thread_id'] = ALIAS
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows))
         conv = codex.extract_conversation(path)
-        self.assertFalse(conv['context_complete'])
+        # The parent's part is unreachable, but this branch's own records start exactly at
+        # the branch point, so the branch itself is complete and the gap is the parent's.
+        self.assertTrue(conv['context_complete'])
+        self.assertEqual([i['reason'] for i in conv['parent_history']['issues']],
+                         ['unverified_parent_history'])
         self.assertEqual(conv['fork_user_index'], 0)
         rows[1]['payload']['internal_chat_message_metadata_passthrough']['turn_id'] = 'human'
         path.write_text(''.join(json.dumps(row) + '\n' for row in rows))

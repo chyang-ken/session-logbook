@@ -5791,7 +5791,11 @@ function renderConv(data, meta) {
   // from the rollout's session_meta, and stays separate from the conversation-identity
   // fields above, which only ever describe Claude records — so the two never both fire.
   const codexFork = data.forked_from;
-  const codexForkHtml = codexFork?.session_id ? `<div class="conv-rewind-record">Forked from <a href="/?session=${encodeURIComponent(codexFork.session_id)}" target="_blank" rel="noopener">${escapeHtml(codexFork.session_id)}</a>${Number.isInteger(codexFork.ordinal_exclusive) ? ` at record ${codexFork.ordinal_exclusive}` : ''}. Earlier turns belong to that session.</div>` : '';
+  // A Codex side chat is the same kind of branch; only the wording names it. When the parent
+  // is not on this machine its turns cannot be shown, which is not a gap in this session.
+  const codexSideChat = data.branch?.kind === 'side_chat';
+  const codexParentMissing = (data.parent_history?.issues || []).length > 0;
+  const codexForkHtml = codexFork?.session_id ? `<div class="conv-rewind-record">${codexSideChat ? 'Side chat opened from' : 'Forked from'} <a href="/?session=${encodeURIComponent(codexFork.session_id)}" target="_blank" rel="noopener">${escapeHtml(codexFork.session_id)}</a>${Number.isInteger(codexFork.ordinal_exclusive) ? ` at record ${codexFork.ordinal_exclusive}` : ''}. Earlier turns belong to that session${codexParentMissing ? ', which is not on this Mac, so they cannot be shown here' : ''}.</div>` : '';
   // A Codex sub-agent is a session Codex started for another session, not a branch of it:
   // this file is its whole record. Name the session that spawned it so the relationship is
   // visible, and never as a warning — nothing is missing here.
