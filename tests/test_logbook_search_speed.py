@@ -312,6 +312,43 @@ class SearchShortcutTests(unittest.TestCase):
         self.assertTrue(full_test[str(path)])
         self.assertFalse(full_test[str(plain_file)])
 
+    def test_a_file_changing_under_the_search_is_read_again_then_skipped(self):
+        # An agent writing a session can make a read fail ("source changed during
+        # indexing"). The file is read once more; if it fails again the search goes on
+        # without it and says which file it skipped, instead of failing outright.
+        expected = self.search("ledger rollback")
+        real = cli.iter_messages
+        failures = {str(self.alpha): 1}
+
+        def flaky(path, source, admits=None):
+            if failures.get(str(path), 0) > 0:
+                failures[str(path)] -= 1
+                raise ValueError("Claude source changed during indexing; retry the read")
+            return real(path, source, admits)
+
+        with mock.patch.object(cli, "iter_messages", side_effect=flaky):
+            self.assertEqual(self.search("ledger rollback"), expected)
+        failures[str(self.alpha)] = 2
+        with mock.patch.object(cli, "iter_messages", side_effect=flaky), \
+                mock.patch("sys.stderr") as stderr:
+            hits = self.search("ledger rollback")
+        self.assertEqual([h["id"] for h in hits], [h["id"] for h in expected if h["id"] != ALPHA])
+        self.assertIn(str(self.alpha), "".join(c.args[0] for c in stderr.write.call_args_list))
+
+        # Where it really raises: Claude's history index, read for the record's identity.
+        # Before, that error escaped the metadata read and ended the whole search.
+        real_summary = cli.claude_history.summary
+
+        def changing(path, *args, **kwargs):
+            if str(path).endswith(ALPHA + ".jsonl"):
+                raise ValueError("Claude source changed during indexing; retry the read")
+            return real_summary(path, *args, **kwargs)
+
+        with mock.patch.object(cli.claude_history, "summary", side_effect=changing), \
+                mock.patch("sys.stderr"):
+            hits = self.search("ledger rollback")
+        self.assertEqual([h["id"] for h in hits], [h["id"] for h in expected if h["id"] != ALPHA])
+
     def test_search_results_match_with_every_shortcut_off(self):
         for query, kwargs in (("ledger rollback", {}),
                               ("rollback", {"role": "user"}),

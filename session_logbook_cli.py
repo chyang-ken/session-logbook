@@ -329,6 +329,21 @@ def line_prefilter(terms):
     return markdown_plain.line_test(terms)
 
 
+def _read_twice(read, path):
+    """Run ``read()``; a file an agent is writing can change under it, so try once more.
+
+    A second failure skips the file for this search and says so on stderr, instead of the
+    whole search failing (before) or the file quietly vanishing from the results.
+    """
+    for attempt in (1, 2):
+        try:
+            return read()
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            if attempt == 2:
+                print(f"[warn] search skipped {path}: {exc}", file=sys.stderr)
+    return None
+
+
 def _parse_since(value: Optional[str]) -> Optional[float]:
     if not value:
         return None
@@ -520,10 +535,10 @@ def search_sessions(
                 and str(path) not in local_title_paths):
             continue
         try:
-            item = session_metadata(path, scan_entries.get(str(path)))
+            item = _read_twice(lambda: session_metadata(path, scan_entries.get(str(path))), path)
         except SessionLookupError:
             continue
-        if _fails_filters(item, project, since_ts):
+        if item is None or _fails_filters(item, project, since_ts):
             continue
 
         # Metadata can identify a target during ordinary discovery, but a role-filtered
@@ -553,7 +568,10 @@ def search_sessions(
         file_admits = admits
         if written_only is not None and str(path) in scanned and str(path) not in split_files:
             file_admits = written_only
-        try:
+
+        def scan(item=item, path=path, file_admits=file_admits):
+            """(terms found, snippets) in this file's messages, read from the start."""
+            hit_terms, hit_snippets = set(), []
             resolved = str(path.resolve())
             messages = (codex_history.iter_messages(path) if item['source'] == 'codex' else
                         ((resolved, line, role, text)
@@ -565,8 +583,8 @@ def search_sessions(
                     continue
                 hay = markdown_plain.Text(text)
                 line_terms = [term for term in terms if hay.has(term)]
-                found.update(line_terms)
-                if line_terms and len(snippets) < 3:
+                hit_terms.update(line_terms)
+                if line_terms and len(hit_snippets) < 3:
                     # The text as written, unless no term is in it as written: then the
                     # text without Markdown syntax, where the split term is whole.
                     written = [hay.lower.find(term) for term in line_terms if term in hay.lower]
@@ -578,13 +596,18 @@ def search_sessions(
                     start = max(0, first - 90)
                     end = min(len(shown), first + 260)
                     excerpt = re.sub(r"\s+", " ", shown[start:end]).strip()
-                    snippets.append({
+                    hit_snippets.append({
                         "role": message_role, "line": line_number, "source_path": evidence_path,
                         "anchor_kind": "N" if item["source"] == "devin" else "L",
                         "text": ("…" if start else "") + excerpt + ("…" if end < len(shown) else ""),
                     })
-        except (OSError, ValueError, sqlite3.Error):
+            return hit_terms, hit_snippets
+
+        scanned_messages = _read_twice(scan, path)
+        if scanned_messages is None:
             continue
+        found |= scanned_messages[0]
+        snippets.extend(scanned_messages[1][:max(0, 3 - len(snippets))])
 
         if len(found) < len(terms):
             continue
