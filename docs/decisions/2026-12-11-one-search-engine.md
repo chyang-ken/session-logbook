@@ -113,7 +113,10 @@ the reader, the counts and search get them together; that is a separate change.
   - Raw run: the main checkout's `_private/search-bench/runs/20261211T093715-compare.json`.
 - A separate old-versus-new CLI comparison covered `--role`, `--source` for every client,
   `--project`, `--since`, `--include-subagents`, pasted session ids (Claude, Codex, full
-  and short) and a two-word query from a Codex continuation. Results: see the pull request.
+  and short) and a two-word query from a Codex continuation: 23 cases, every session and
+  every snippet identical.
+- After the pasted-id fix, a CLI-only gate on the final commit: typical ratio 0.78x (two
+  words 130 s to 62 s, a rare word 45 s to 21 s), results identical for every query.
 - `tests/test_search_contract.py`: fast, whole-file and raw-prefilter paths agree.
 - `tests/test_logbook_search_speed.py`: the CLI reads through the line stream, and its
   answer equals the whole-file answer.
