@@ -3707,9 +3707,27 @@ def _codex_head_meta(path):
     return held[1]
 
 
-def _chain_term_hits(terms, chains):
+def _continuation_files(paths):
+    """{continuation: [physical files its history reads]} for every one whose files are known.
+
+    A complete chain lists its pages; an incomplete one (say, a parent that cannot be
+    verified) lists the files its full read would draw from. Either way a term missing
+    from all of them cannot be in that history's messages. None for a continuation the
+    index cannot plan (or no index at all): it must be read in full.
+    """
+    from sources import codex_history, history_index
+    incomplete = {}
+    chains = history_index.segment_paths(paths, codex_history.resolve, incomplete)
+    if chains is None:
+        return {}, {}
+    files = {path: [f for f, _ in chain] for path, chain in chains.items() if chain}
+    files.update(incomplete)
+    return chains, files
+
+
+def _chain_term_hits(terms, files_by_path):
     """Search each term across the physical files of this slice's continuations."""
-    chain_files = sorted({f for files in chains.values() if files for f, _ in files})
+    chain_files = sorted({f for files in files_by_path.values() for f in files})
     term_hits = []
     for term in terms:
         hits = _text_prefilter([term], [Path(f) for f in chain_files]) if chain_files else set()
@@ -3734,13 +3752,14 @@ def _search_slice(terms, ordered):
                  and (_codex_head_meta(path) or {}).get("history_base")}
     chains, chain_hit = {}, {}
     if inherited and prefiltered is not None:
-        from sources import codex_history, history_index
-        chains = history_index.segment_paths(inherited, codex_history.resolve) or {}
-        term_hits = _chain_term_hits(terms, chains)
+        # A continuation's text lives in its own page and the pages it inherits, so it is
+        # prefiltered through all of them: complete chains and incomplete ones alike. One
+        # whose files are unknown is read in full.
+        chains, files_by_path = _continuation_files(inherited)
+        term_hits = _chain_term_hits(terms, files_by_path)
         if term_hits is not None:
-            for path, files in chains.items():
-                if files:
-                    chain_hit[str(path)] = all(any(f in hits for f, _ in files) for hits in term_hits)
+            for path, files in files_by_path.items():
+                chain_hit[str(path)] = all(any(f in hits for f in files) for hits in term_hits)
 
     candidates = []
     for meta, jsonl_path in live:

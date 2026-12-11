@@ -238,7 +238,7 @@ def plan(path, resolver):
 _incomplete = {}
 
 
-def segment_paths(paths, resolver):
+def segment_paths(paths, resolver, incomplete=None):
     """Map each target to [(physical file, last effective line)] in history order, or None.
 
     The last line bounds an inherited prefix; later lines of that file belong to
@@ -247,6 +247,10 @@ def segment_paths(paths, resolver):
     Planning shares one catalogue across targets, so warm lookups avoid rescanning the
     Codex tree per target. None means the index is unavailable or a history is
     incomplete; callers must then read that history in full.
+
+    `incomplete`, when given, is filled with {target: [physical files]} for each
+    incomplete history whose files are known: a full read of it draws only from those
+    files, so a text prefilter over them stays a superset of what it can match.
     """
     location = index_path()
     if location is None:
@@ -261,6 +265,8 @@ def segment_paths(paths, resolver):
             known = _incomplete.get(target)
             if known is not None and relevant(catalogue, known[0]) == known[1]:
                 result[path] = None
+                if incomplete is not None and known[2]:
+                    incomplete[path] = list(known[2])
                 continue
             value = _plan(connection, Path(target), resolver, catalogue)
             if value['complete'] and value['segments']:
@@ -268,6 +274,9 @@ def segment_paths(paths, resolver):
                 _incomplete.pop(target, None)
                 continue
             result[path] = None
+            files = sorted({s['path'] for s in value['segments']})
+            if incomplete is not None and files:
+                incomplete[path] = files
             ids = {s['session_id'] for s in value['segments'] if s.get('session_id')}
             inventory = relevant(catalogue, ids)
             # Remembered only when the target's own file is among those watched; a history
@@ -275,7 +284,7 @@ def segment_paths(paths, resolver):
             if target in inventory:
                 if len(_incomplete) > 1000:
                     _incomplete.clear()
-                _incomplete[target] = (ids, inventory)
+                _incomplete[target] = (ids, inventory, files)
         return result
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError):
         return None
