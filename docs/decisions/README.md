@@ -77,6 +77,9 @@ The nine below were written over two days by parallel branches and are best read
 - [`2026-11-30-handoff-version.md`](2026-11-30-handoff-version.md) — a session handed to a
   reader without the Agent CLI is fitted to that reader's budget without a model (recent turns
   verbatim, earlier turns condensed, every cut named); the export menu is organised by reader.
+- [`2026-12-11-search-benchmark.md`](2026-12-11-search-benchmark.md) — search speed is measured
+  by `scripts/search_bench.py` with fixed queries in every scenario (first page, whole library,
+  Agent CLI, in the page), gated before merge and recorded after every deploy.
 - [`2026-12-10-search-ignores-markdown.md`](2026-12-10-search-ignores-markdown.md) — search
   matches message text as written or without its Markdown syntax; prefilters admit a
   Markdown-split term through a gap pattern, so the sidecars did not need a rebuild.

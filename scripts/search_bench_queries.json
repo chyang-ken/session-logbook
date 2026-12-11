@@ -1,0 +1,19 @@
+{
+  "_doc": "Fixed queries for scripts/search_bench.py. Generic on purpose: this file is public, so it names no person, project or private phrase. Add machine-specific queries in _private/search-bench/queries.local.json (same shape). Changing a query breaks the comparison with earlier runs: add a new id rather than editing one. The Agent CLI reads files in Python and takes minutes on common words, so it runs the `cli` subset by default (one common phrase, the rest narrow).",
+  "quick": ["common-word", "two-words", "no-match", "cjk-phrase", "file-name"],
+  "cli": ["two-words", "rare-word", "no-match", "cjk-phrase", "session-id"],
+  "queries": [
+    {"id": "common-word", "q": "search", "why": "a very common English word: hundreds of sessions, many pages"},
+    {"id": "common-word-2", "q": "deploy", "why": "a common English word"},
+    {"id": "two-words", "q": "deploy staging", "why": "two words that must both appear (AND)"},
+    {"id": "rare-word", "q": "idempotent", "why": "a rare English word: few sessions, most of the library ruled out"},
+    {"id": "no-match", "q": "zzqxv-no-such-term", "why": "nothing matches: the whole library is searched; the slowest first page"},
+    {"id": "cjk-word", "q": "\u4fee\u590d", "why": "a common two-character Chinese word"},
+    {"id": "cjk-phrase", "q": "\u6027\u80fd\u95ee\u9898", "why": "a Chinese phrase, which Markdown emphasis often splits"},
+    {"id": "file-name", "q": "server.py", "why": "a file name, punctuation inside"},
+    {"id": "url-part", "q": "github.com", "why": "part of a URL, often inside a link target"},
+    {"id": "quoted", "q": "\"error\"", "why": "quotes, which JSON escapes in the raw files"},
+    {"id": "code-word", "q": "refactor", "why": "a word Markdown often emphasises or puts in code"},
+    {"id": "session-id", "q": "8a2f7c3e-5b1d-4e6a-9c0f-2d4b6a8e1c37", "why": "a pasted session id: 36 characters, matched against ids and text"}
+  ]
+}

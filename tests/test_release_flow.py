@@ -217,6 +217,30 @@ class ReleaseFlowTests(unittest.TestCase):
             rf.main(["--repo", str(self.clone), "deploy"])
         self.assertEqual(len(rf.list_deployed(self.clone)), 1)
 
+    def test_after_deploy_runs_once_per_new_deploy_and_never_fails_it(self):
+        self.commit("f1", "feature one")
+        self.push_staging()
+        log = self.clone / "_private" / "after.log"
+        self._config(["true"], self._serve())
+        cfg_path = self.clone / "_private" / "deploy.json"
+        cfg = json.loads(cfg_path.read_text())
+        cfg["after_deploy"] = ["sh", "-c", f"echo {{tag}} {{commit}} >> {log}; exit 3"]
+        cfg_path.write_text(json.dumps(cfg))
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            self.assertEqual(rf.main(["--repo", str(self.clone), "deploy"]), 0)
+        tag = rf.list_deployed(self.clone)[0].tag
+        self.assertEqual(log.read_text().split(), [tag, tag.rsplit("-", 1)[1]])
+        self.assertIn("after-deploy command exited 3; the deploy stands", buf.getvalue())
+        # The same commit again: no new deploy, so no second run.
+        with redirect_stdout(io.StringIO()):
+            rf.main(["--repo", str(self.clone), "deploy"])
+        self.assertEqual(len(log.read_text().splitlines()), 1)
+        cfg["after_deploy"] = "not a list"
+        cfg_path.write_text(json.dumps(cfg))
+        with self.assertRaises(SystemExit):
+            rf.load_config(self.clone, None)
+
     def test_deploy_runs_the_restart_command_with_stdin_closed(self):
         self.commit("f1", "feature one")
         self.push_staging()
