@@ -203,18 +203,21 @@ not a Session with a missing prefix. `status` and `locate` report `spawned_from`
 Session that started it, and the digest header says `# SPAWNED BY SESSION: <id>`. Read that
 as lineage: open the parent if you want its side of the work, but do not treat this file as
 partial, and do not go looking for inherited history — a spawned thread inherits nothing by
-reference. `# CONTEXT_INCOMPLETE` still means what it says, and still appears for a user
-fork whose pre-fork turns really are elsewhere.
+reference. `# CONTEXT_INCOMPLETE` still means what it says: records of this Session itself
+are missing.
 
-## Codex side chats
+## Codex forks and side chats
 
-A Codex Desktop side chat is a conversation opened beside another thread. Codex hands it
-the parent's history up to that point as reference only. `context`, `follow` and `observe`
-return the side chat's own turns: the header says `# SIDE CHAT OF SESSION: <id>` (and
-`# SIDE_CHAT_OF:` in machine form), lists the parent file and lines that were left out, and
-`[U1]` is the first thing the person asked in the side chat. Codex's opening message is a
-`⚠ EVENT SIDE_CHAT_START` line, not a turn. When the question depends on what the parent
-was doing, read the parent Session itself.
+A Codex fork and a Codex Desktop side chat are the same kind of Session: a branch that
+Codex started from a point inside another Session. Everything before that point belongs to
+the parent. `context`, `follow` and `observe` return the branch's own turns only. The
+header says `# FORKED FROM SESSION: <id> at ordinal <n>` (with `(Codex side chat)` for a
+side chat), one sentence saying the earlier part is the parent's, and the parent file and
+lines left out; `# BRANCH_OF:` carries the same facts as JSON. `[U1]` is the first thing the
+person asked in the branch. A side chat's opening message from Codex is a
+`⚠ EVENT SIDE_CHAT_START` line, not a turn. A parent that is not on this machine does not
+make the branch incomplete; it is listed as `# PARENT HISTORY NOT FOUND HERE`. When the
+question depends on what happened before the branch, read the parent Session itself.
 
 ## Claude records that are not speech
 

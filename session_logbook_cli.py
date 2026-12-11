@@ -1034,7 +1034,7 @@ def _codex_context(path, after_line=0, cursor_source_path=None, historical_termi
         line = int(line)
         if line > 0:
             from sources import history_index
-            # A side chat's cursor is in its own records; the parent's prefix is not exported.
+            # A branch's cursor is in its own records; the parent's part is not exported.
             plan = codex_history.export_scope(path, history_index.plan(path, codex_history.resolve))
             source = str(Path(source).resolve())
             matches = [i for i, s in enumerate(plan['segments']) if s['path'] == source]
@@ -1090,12 +1090,12 @@ def _codex_context(path, after_line=0, cursor_source_path=None, historical_termi
         {'path': source, 'session_id': (codex_source._read_session_meta(Path(source)) or {}).get('id'),
          'relation': relations.get(source), 'records': entries}
         for source, entries in source_segments.items()]}
-    side = (scope or {}).get('side_chat')
+    branch = (scope or {}).get('branch')
     header = [anchored_transcript.digest_header(Path(path).resolve(), 'codex',
               source_files=codex_history.references(path, manifest), scope=scope),
               '# SESSION_ID: ' + str(meta.get('id')), '# PROJECT: ' + str(meta.get('project_path') or ''),
               '# FORKED_FROM: ' + json.dumps(codex_history.fork_lineage(codex_source._read_session_meta(path))),
-              *(['# SIDE_CHAT_OF: ' + json.dumps(side)] if side else []),
+              *(['# BRANCH_OF: ' + json.dumps(branch)] if branch else []),
               '# CONTEXT_COMPLETE: ' + str(not issues).lower(),
               '# CONTEXT_ISSUES: ' + json.dumps(issues),
               '# RETURNED_CONTENT: ' + ('yes' if body.strip() else 'no'),
@@ -1114,7 +1114,7 @@ def _codex_context(path, after_line=0, cursor_source_path=None, historical_termi
 def _observe_codex(path, args):
     from sources import codex_history, runtime_events
     from sources import history_index
-    # A side chat observes its own records; the parent's prefix is not part of it.
+    # A branch observes its own records; the parent's part is not part of it.
     plan = codex_history.export_scope(path, history_index.plan(path, codex_history.resolve))
     codex_history.require_complete(plan)
     sid = session_metadata(path)['id']
@@ -1689,10 +1689,15 @@ def main(argv=None) -> int:
             metadata.update(conversation_facts(metadata, target))
             if metadata['source'] == 'codex':
                 history = codex_history.load(path)
+                # Completeness is the session's own; a missing parent is reported apart.
+                scope = codex_history.export_scope(path, history)
                 metadata.update(source_files=codex_history.references(path, history),
                                 forked_from=history.get('forked_from'),
                                 spawned_from=history.get('spawned_from'),
-                                context_complete=history['complete'], history_issues=history['issues'])
+                                context_complete=scope['complete'], history_issues=scope['issues'],
+                                **({'branch': scope['branch'],
+                                    'parent_history': scope['parent_history']}
+                                   if scope.get('branch') else {}))
             if metadata['source'] == 'claude':
                 metadata.update(claude_history.describe(path))
                 window, window_facts, index = server.conversation_window(metadata.get("id"))
