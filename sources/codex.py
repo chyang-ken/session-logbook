@@ -696,7 +696,8 @@ def extract_transcript(jsonl_path: Path) -> str:
         return ""
 
     from sources import codex_history
-    history = codex_history.load(jsonl_path)
+    # A side chat exports its own records only; the header names the parent instead.
+    history = codex_history.export_scope(jsonl_path, codex_history.load(jsonl_path))
     records = history['records']
 
     # Pair function_call_output / custom_tool_call_output
@@ -748,6 +749,11 @@ def extract_transcript(jsonl_path: Path) -> str:
             if rt == "message":
                 role = p.get("role")
                 if role == "developer":
+                    continue
+                if role == "user" and _side_boundary(p):
+                    # Harness text, not a person; the header already names the parent.
+                    append_block("## SYSTEM\nCodex opened this side chat here. The parent's earlier "
+                                 "history was reference only and is not included.\n")
                     continue
                 text = _extract_text_from_message_content(p.get("content"))
                 if not text:
@@ -806,7 +812,15 @@ def extract_transcript(jsonl_path: Path) -> str:
     sid = meta_raw.get("id") or jsonl_path.stem
     header = (f"# Session {sid}\n"
               f"Project: {project_path}\n"
-              f"Raw lines: {total_lines}\n\n")
+              f"Raw lines: {total_lines}\n")
+    side = history.get("side_chat")
+    if side:
+        at = side["ordinal_exclusive"]
+        header += (f"Side chat of Codex session {side['session_id']}"
+                   + (f" (opened at record {at})" if at is not None else "")
+                   + ". That session's earlier history was handed to this side chat as reference "
+                   "only and is not included here; open that session to read it.\n")
+    header += "\n"
     warning = "# CONTEXT_INCOMPLETE: " + json.dumps(history["issues"]) + "\n" if not history["complete"] else ""
     return warning + header + "\n".join(out_blocks)
 

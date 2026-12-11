@@ -206,6 +206,16 @@ partial, and do not go looking for inherited history — a spawned thread inheri
 reference. `# CONTEXT_INCOMPLETE` still means what it says, and still appears for a user
 fork whose pre-fork turns really are elsewhere.
 
+## Codex side chats
+
+A Codex Desktop side chat is a conversation opened beside another thread. Codex hands it
+the parent's history up to that point as reference only. `context`, `follow` and `observe`
+return the side chat's own turns: the header says `# SIDE CHAT OF SESSION: <id>` (and
+`# SIDE_CHAT_OF:` in machine form), lists the parent file and lines that were left out, and
+`[U1]` is the first thing the person asked in the side chat. Codex's opening message is a
+`⚠ EVENT SIDE_CHAT_START` line, not a turn. When the question depends on what the parent
+was doing, read the parent Session itself.
+
 ## Claude records that are not speech
 
 A Claude transcript contains records no person said, and Logbook never presents them as
