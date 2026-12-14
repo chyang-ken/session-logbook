@@ -2550,6 +2550,7 @@
   </div>
   <div class="view-toggle" id="view-toggle" aria-label="Session view">
     <button type="button" data-view="timeline">Timeline</button>
+    <button type="button" data-view="status" title="Recent, Starred, Dusty and Archived, without project groups">Status</button>
     <button type="button" data-view="projects">Projects</button>
   </div>
   <label class="oneshot-toggle" title="Single-turn sessions are treated as suspected automated runs until you confirm otherwise">
@@ -2635,7 +2636,9 @@ const RECENT_DAYS_OPTIONS = [7, 14, 21, 'all'];
 const recentDaysChipLabel = d => d === 'all' ? 'All time' : `Last ${d} days`;
 const recentDaysOptionLabel = d => d === 'all' ? 'All time' : `${d} days`;
 const SOURCE_FILTER_VALUES = ['all', 'claude', 'codex', 'antigravity', 'kimi', 'devin', 'pi'];
-const VIEW_MODES = ['timeline', 'projects'];
+// 'status' is the project layout without the project level: the same four sections, one flat
+// list in each.
+const VIEW_MODES = ['timeline', 'status', 'projects'];
 
 const state = {
   q: _saved?.q || '',
@@ -3604,7 +3607,7 @@ let feedObserver = null;
 
 function feedFilters() {
   return new URLSearchParams({
-    view: state.viewMode === 'projects' ? 'project' : 'timeline',
+    view: state.viewMode === 'projects' ? 'project' : state.viewMode === 'status' ? 'status' : 'timeline',
     source: state.sourceFilter, hide_suspected: state.hideOneshot ? '1' : '0',
     recent_days: String(state.recentDays),
   });
@@ -3663,7 +3666,9 @@ async function fetchFeedWindow(feed, win, more, force) {
   if (feed !== dashboardFeed) return false;
   if (more && !win.next) return false;
   const params = new URLSearchParams(feed.key);
-  const directory = win === feed.root && params.get('view') === 'project';
+  // The project and status views read the root as a directory of section counts; their cards
+  // arrive through one window per group.
+  const directory = win === feed.root && params.get('view') !== 'timeline';
   params.set('limit', directory ? '0' : String(FEED_PAGE_SIZE));
   if (win.scope) { params.set('scope', win.scope); params.set('project', win.project); }
   if (force) params.set('refresh', '1');
@@ -3701,9 +3706,10 @@ async function fetchFeedWindow(feed, win, more, force) {
 }
 
 function visibleGroupWindows(feed) {
-  if (state.q || state.viewMode !== 'projects') return [];
+  if (state.q || state.viewMode === 'timeline') return [];
   const visible = [];
-  for (const el of $list.querySelectorAll('.section.open .group.open')) {
+  // A project group, or the status view's whole-section list (group key "<scope>:").
+  for (const el of $list.querySelectorAll('.section.open .group.open, .section.open .scope-list')) {
     const bounds = el.getBoundingClientRect();
     const column = el.closest('.col').getBoundingClientRect();
     if (!bounds.height || bounds.bottom <= Math.max(0, column.top)
@@ -4096,6 +4102,8 @@ function renderSection(scope, items, open, searching) {
                : scope === 'archived' ? 'Archived sessions land here'
                : '— nothing —';
     body = `<div class="section-empty">${hint}</div>`;
+  } else if (state.viewMode === 'status') {
+    body = renderScopeList(scope, items, !!directory);
   } else {
     const groups = directory ? directory.map(group => {
       const win = groupWindow(dashboardFeed, scope, group.key);
@@ -4119,6 +4127,16 @@ function renderSection(scope, items, open, searching) {
       </div>
       <div class="section-body">${body}</div>
     </div>`;
+}
+
+// The status view's section body: every card of the section, newest first, with no project
+// level. The feed pages it through one [scope, ''] window, exactly as it pages a project group;
+// while searching it draws the section's matches, as the project groups do.
+function renderScopeList(scope, items, paged) {
+  const win = paged ? groupWindow(dashboardFeed, scope, '') : null;
+  const cards = (win ? [...win.cards.values()].filter(m => computeScope(m) === scope) : items.slice())
+    .sort((a, b) => activityTime(b) - activityTime(a));
+  return `<div class="scope-list" data-group-key="${scope}:">${cards.map(renderCard).join('')}${win ? feedFooter(win) : ''}</div>`;
 }
 
 function bindSectionEvents() {
@@ -4416,7 +4434,7 @@ function renderCard(m) {
   // The group header already shows the main repo name; the card only shows the .worktrees/<branch> suffix for worktree sessions,
   // and the main-repo card doesn't render this row (project identity is read from the group header). Unknown paths still show a placeholder.
   let pathLabel = '';
-  if (state.viewMode === 'timeline') {
+  if (state.viewMode !== 'projects') {  // no group header names the project here
     pathLabel = projectKey(m.project_path);
     const trunk = stripWorktree(m.project_path);
     if (trunk && m.project_path && m.project_path.length > trunk.length) {

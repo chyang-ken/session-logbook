@@ -85,6 +85,35 @@ class FeedTests(unittest.TestCase):
                           ("/Users/alice/a/b/.claude/worktrees/branch/sub", "a/b")):
             self.assertEqual(session_feed.project_key(path), key)
 
+    def test_status_view_is_the_project_view_without_projects(self):
+        self.cards = [
+            card("a", 1), card("b", 2, project_path="/home/alice/two"), card("c", 3, project_path=None),
+            card("star", 4, starred=True, project_path="/home/alice/two"),
+            card("old", 9*86400), card("old-two", 10*86400, project_path="/home/alice/two"),
+            card("archive", 5, archived=True), card("archive-star", 6, archived=True, starred=True),
+            card("suspect", 7, user_turn_count=1)]
+        args = dict(hide_suspected=1)
+        directory = self.page(view="status", limit=0, **args)
+        self.assertEqual(directory["cards"], [])
+        self.assertEqual({(g["scope"], g["key"]): g["count"] for g in directory["groups"]},
+                         {("recent", ""): 3, ("starred", ""): 1, ("dusty", ""): 2, ("archived", ""): 2})
+        self.assertEqual(directory["groups"][0]["paths"], [])
+        project = self.page(view="project", limit=0, **args)
+        for scope in ("recent", "starred", "dusty", "archived"):
+            # One section holds exactly what that section's project groups hold, in one list.
+            self.assertEqual(sum(g["count"] for g in project["groups"] if g["scope"] == scope),
+                             next(g["count"] for g in directory["groups"] if g["scope"] == scope))
+            flat = self.page(view="status", scope=scope, identities=1, **args)["identities"]
+            grouped = self.page(view="project", scope=scope, identities=1, **args)["identities"]
+            self.assertEqual(ids(flat), ids(grouped))
+            self.assertTrue(all(row["scope"] == scope for row in flat))
+        recent = self.page(view="status", scope="recent", limit=2, **args)
+        self.assertEqual(ids(recent["cards"]), ["a", "b"])
+        self.assertEqual(ids(self.page(view="status", scope="recent", limit=2, cursor=recent["next"],
+                                       **args)["cards"]), ["c"])
+        with self.assertRaises(ValueError):
+            self.page(view="status", project="one")
+
     def test_time_boundaries_without_source_changes(self):
         self.cards = [card("edge", 86400-1), card("always-starred", 0, starred=True)]
         args = dict(view="project", recent_days=1, limit=1)
