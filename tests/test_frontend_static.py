@@ -28,6 +28,17 @@ class TestSourceFilterContract(unittest.TestCase):
         self.assertIn("antigravity", source_filter_values)
 
 
+class TestViewToggleContract(unittest.TestCase):
+    """The view toggle offers exactly the view modes the script accepts, in the same order."""
+
+    def test_view_buttons_match_view_modes(self):
+        html = _index_html()
+        modes = ast.literal_eval(re.search(r"const VIEW_MODES = (\[[^\]]+\]);", html).group(1))
+        buttons = re.findall(r'<button type="button" data-view="([^"]+)"', html)
+        self.assertEqual(buttons, modes)
+        self.assertIn("status", modes)
+
+
 class TestOfflineAssetContract(unittest.TestCase):
     """The public dashboard must not load browser assets from external CDNs."""
 

@@ -126,6 +126,27 @@ const group = key => ({dataset: {groupKey: key},
   queue.push(page([], 'g4', {next:null}),page(['b-later'], 'b2'));
   await context.syncDashboard(project);
   assert.equal(calls.at(-1).get('since'), 'b1', 'reopening catches up the closed window');
+
+  // The status view reads the same directory, one group per section keyed "", and pages a
+  // whole section through one [scope, ''] window; an open section is polled like a group.
+  state.viewMode='status';
+  const status = run('currentFeed()');
+  assert.notEqual(status, project, 'the status view keeps its own windows');
+  queue.push(page([], 's1', {next:null,groups:[{scope:'recent',key:'',count:3},{scope:'archived',key:'',count:2}]}));
+  await context.syncDashboard(status);
+  assert.equal(calls.at(-1).get('view'), 'status');
+  assert.equal(calls.at(-1).get('limit'), '0');
+  const section = context.groupWindow(status,'recent','');
+  queue.push(page(['r1','r2'], 'r1'));
+  await context.requestFeedCards(status, section);
+  assert.equal(calls.at(-1).get('scope'), 'recent');
+  assert.equal(calls.at(-1).get('project'), '');
+  assert.deepEqual(ids(), ['r1','r2']);
+  openGroups=[group('recent:')];
+  queue.push(page([], 's2', {next:null}),page(['r0'], 'r2'));
+  assert.equal(await context.syncDashboard(status), true);
+  assert.equal(calls.at(-1).get('since'), 'r1');
+  assert.ok(status.windows.has(JSON.stringify(['recent',''])), 'the directory keeps the section window');
   assert.equal(queue.length, 0);
   console.log('dashboard feed frontend: all assertions passed');
 })().catch(e => {console.error(e);process.exitCode=1;});

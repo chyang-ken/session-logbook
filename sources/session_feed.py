@@ -114,21 +114,26 @@ class Snapshot:
                 expires = min(expires, math.ceil(active_at + filters.recent_days * 86400))
             if (filters.view == "timeline" and scope == "archived") or (filters.scope and scope != filters.scope):
                 continue
-            if filters.view == "project":
+            if filters.view in ("project", "status"):
+                # The status view is the project view without the project level: one group
+                # per scope, keyed "" (project_key never returns ""), so the dashboard pages
+                # a whole section through the same window machinery as a project group.
                 path = card.get("project_path") or ""
-                key = project_key(path)
+                key = project_key(path) if filters.view == "project" else ""
                 if filters.project and key != filters.project:
                     continue
                 if not filters.project:
                     group = groups.get((scope, key))
                     if group is None:
                         group = groups[scope, key] = dict(scope=scope, key=key, count=0,
-                            mostRecent=activity_time(card), recentCount=0, paths={}, current_path=path)
+                            mostRecent=activity_time(card), recentCount=0, paths={},
+                            current_path=path if key else "")
                     group["count"] += 1
                     if active_at >= now - 86400:
                         group["recentCount"] += 1
                         expires = min(expires, math.floor(active_at + 86400) + 1)
-                    group["paths"][path or "No workspace"] = None
+                    if key:
+                        group["paths"][path or "No workspace"] = None
             ids.append(sid)
         for group in groups.values():
             group["paths"] = list(group["paths"])
@@ -149,14 +154,14 @@ class SessionFeed:
 
         view, days, hide = get("view", "timeline"), get("recent_days", "7"), get("hide_suspected", "0")
         scope = get("scope")
-        if (view not in ("timeline", "project") or hide not in ("0", "1")
+        if (view not in ("timeline", "project", "status") or hide not in ("0", "1")
                 or scope not in ("", "recent", "starred", "dusty", "archived")
                 or (get("project") and view != "project")):
             raise ValueError("invalid session feed filter")
         filters = Filters(view, get("source", "all"), hide == "1",
                           0 if days == "all" else _number(days, 1, 36500, "recent_days"),
                           scope, get("project"))
-        limit = _number(get("limit", "50"), 0 if view == "project" else 1, 200, "limit")
+        limit = _number(get("limit", "50"), 1 if view == "timeline" else 0, 200, "limit")
         loaded = _number(get("loaded", str(limit)), 0, 2**31 - 1, "loaded")
         cursor, since = get("cursor"), get("since")
         identities = get("identities", "0")
