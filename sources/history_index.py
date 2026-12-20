@@ -5,6 +5,8 @@ import os
 from pathlib import Path
 import sqlite3
 
+from sources import transcript_io
+
 # 2: segments carry the relation resolve() assigned (current / continuation / inherited /
 # unlinked). A payload saved under schema 1 has no relation and is rebuilt rather than read.
 SCHEMA = 2
@@ -34,7 +36,7 @@ def encode(value):
 
 def digest(path, end):
     result = hashlib.sha256()
-    with Path(path).open('rb') as stream:
+    with transcript_io.open_binary(path) as stream:
         while end:
             chunk = stream.read(min(end, 65536))
             if not chunk:
@@ -51,8 +53,8 @@ def catalog(connection):
     for root in (codex.CODEX_ROOT, codex.CODEX_ARCHIVED_ROOT):
         if not root.exists():
             continue
-        for path in root.rglob('rollout-*.jsonl'):
-            key = str(path.resolve())
+        for path in transcript_io.rglob(root, 'rollout-*.jsonl'):
+            key = str(transcript_io.real(path))
             try:
                 sig = signature(path)
             except OSError:
@@ -165,7 +167,7 @@ def _plan(connection, target, resolver, catalogue=None):
                 if not issues and rows:
                     # Hash the exact appended bytes; a second signature check below
                     # prevents accepting a mixed snapshot if the source changes.
-                    with target.open('rb') as stream:
+                    with transcript_io.open_binary(target) as stream:
                         stream.seek(end[2])
                         for chunk in iter(lambda: stream.read(65536), b''):
                             hasher.update(chunk)
@@ -252,42 +254,45 @@ def segment_paths(paths, resolver, incomplete=None):
     incomplete history whose files are known: a full read of it draws only from those
     files, so a text prefilter over them stays a superset of what it can match.
     """
+    from sources import codex_history
     location = index_path()
     if location is None:
         return None
     connection = None
-    try:
-        connection = _connect(location)
-        catalogue = catalog(connection)
-        result = {}
-        for path in paths:
-            target = str(Path(path).resolve())
-            known = _incomplete.get(target)
-            if known is not None and relevant(catalogue, known[0]) == known[1]:
+    # Every history planned here reuses one index of the library's rollout identities.
+    with codex_history.shared_metadata_index():
+        try:
+            connection = _connect(location)
+            catalogue = catalog(connection)
+            result = {}
+            for path in paths:
+                target = str(Path(path).resolve())
+                known = _incomplete.get(target)
+                if known is not None and relevant(catalogue, known[0]) == known[1]:
+                    result[path] = None
+                    if incomplete is not None and known[2]:
+                        incomplete[path] = list(known[2])
+                    continue
+                value = _plan(connection, Path(target), resolver, catalogue)
+                if value['complete'] and value['segments']:
+                    result[path] = [(s['path'], s['coordinates'][-1][0]) for s in value['segments']]
+                    _incomplete.pop(target, None)
+                    continue
                 result[path] = None
-                if incomplete is not None and known[2]:
-                    incomplete[path] = list(known[2])
-                continue
-            value = _plan(connection, Path(target), resolver, catalogue)
-            if value['complete'] and value['segments']:
-                result[path] = [(s['path'], s['coordinates'][-1][0]) for s in value['segments']]
-                _incomplete.pop(target, None)
-                continue
-            result[path] = None
-            files = sorted({s['path'] for s in value['segments']})
-            if incomplete is not None and files:
-                incomplete[path] = files
-            ids = {s['session_id'] for s in value['segments'] if s.get('session_id')}
-            inventory = relevant(catalogue, ids)
-            # Remembered only when the target's own file is among those watched; a history
-            # that changed while it was read is asked again next time.
-            if target in inventory:
-                if len(_incomplete) > 1000:
-                    _incomplete.clear()
-                _incomplete[target] = (ids, inventory, files)
-        return result
-    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError):
-        return None
-    finally:
-        if connection is not None:
-            connection.close()
+                files = sorted({s['path'] for s in value['segments']})
+                if incomplete is not None and files:
+                    incomplete[path] = files
+                ids = {s['session_id'] for s in value['segments'] if s.get('session_id')}
+                inventory = relevant(catalogue, ids)
+                # Remembered only when the target's own file is among those watched; a history
+                # that changed while it was read is asked again next time.
+                if target in inventory:
+                    if len(_incomplete) > 1000:
+                        _incomplete.clear()
+                    _incomplete[target] = (ids, inventory, files)
+            return result
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError, IndexError):
+            return None
+        finally:
+            if connection is not None:
+                connection.close()

@@ -31,6 +31,7 @@ from sources import devin as devin_source
 from sources import kimi as kimi_source
 from sources import markdown_plain
 from sources import pi as pi_source
+from sources import transcript_io
 from sources.claude_text import normalize_record, project_message_ids, project_wake_words
 from sources.search_text import message_of
 
@@ -134,7 +135,7 @@ def _record_messages(path, source, lines, admits, project_ids):
 def _parsed(lines, path, skip, admits):
     """(line number, normalized record) for the lines worth parsing."""
     if lines is None:
-        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        with transcript_io.open_text(path) as handle:
             yield from _parsed(enumerate(handle, 1), path, skip, admits)
         return
     for number, line in lines:

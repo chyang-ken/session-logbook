@@ -7,6 +7,8 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
+from sources import transcript_io
+
 
 SOURCES = ("claude", "codex", "kimi", "pi")
 SCHEMA = """
@@ -131,7 +133,7 @@ def native_events(path, source, after=0, limit=50):
     if source not in names:
         return result
     line = 0
-    with Path(path).open("rb") as stream:
+    with transcript_io.open_binary(path) as stream:
         for line, raw in enumerate(stream, 1):
             if line <= after:
                 continue

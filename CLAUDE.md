@@ -60,7 +60,8 @@ explicit non-goals.
 ```
 DATA (read-only)
   ~/.claude/projects/*/*.jsonl           (Claude Code)
-  ~/.codex/sessions/YYYY/MM/DD/*.jsonl   (Codex)
+  ~/.codex/sessions/YYYY/MM/DD/*.jsonl   (Codex; finished rollouts become *.jsonl.zst in place,
+                                         read through sources/transcript_io.py)
   ~/.gemini/antigravity/.../*.jsonl      (Antigravity)
   ~/.kimi-code/sessions/*/*/agents/main/wire.jsonl   (Kimi Code; $KIMI_CODE_HOME overrides the root)
   ~/.pi/agent/sessions/*/*.jsonl         (Pi; PI_CODING_AGENT_DIR / PI_CODING_AGENT_SESSION_DIR supported)
@@ -329,6 +330,8 @@ launcher gets its own `backups/` next to its temp state file rather than no back
 | `server.py` `list_recent_files` / `find_files_by_name` | Files panel backends |
 | `sources/codex_history.py` `load` | the single entry point for a Codex session's effective history (continued pages and forks stitched across rollout files, served from the history index when available). Readers must call `load`, never `resolve`; `tests/test_history_entry_point.py` enforces this. If another client starts splitting sessions across files, give its source module the same kind of single entry point and route its readers through it, rather than generalizing Codex's format |
 | `sources/codex.py` `is_codex_path` / `CODEX_ARCHIVED_ROOT` | Codex (`~/.codex`) data source; `is_codex_path` is the centralized dual-root predicate (active `sessions` + `archived_sessions`) |
+| `sources/transcript_io.py` `open_binary` / `open_stream` / `rglob` / `current_path` | the only way to open or list a Codex rollout: a `.jsonl.zst` that Codex compressed in place reads as the plain file it was, so `[L#]`, offsets and cursors are decompressed-content coordinates and a pre-compression cursor still resumes. Never `open()` a rollout or `rglob('*.jsonl')` a Codex root directly (see `docs/decisions/2026-12-20-compressed-codex-rollouts.md`) |
+| `sources/codex_heads.py` | each compressed rollout's head facts (trimmed session_meta, auto-review marker), kept in `~/.session-logbook/codex-heads.sqlite3` while size and mtime match; a cache only (`SESSION_LOGBOOK_CODEX_HEADS` names it, `off` disables it) |
 | `sources/antigravity.py` | Antigravity (`~/.gemini/antigravity`) data source; `is_antigravity_path` is the centralized directory-boundary-safe predicate; `rewind_plan` / `live_records` / `live_history` select the live history of an in-file rewind (a `step_index` drop counts only when that step slot is already held by a live row) and every reader here goes through them; `collect_turns` / `iter_messages` are the normalized feeds the anchored renderer and the Agent CLI consume, so neither restates this parsing |
 | `sources/pi.py` | Pi JSONL selected-branch reader, metadata, search, and exports; no source writes. CLI follow returns the full branch; raw evidence retains physical line numbers. |
 | `sources/kimi.py` `is_kimi_path` / `find_wire_by_session_id` | Kimi Code (`$KIMI_CODE_HOME`, default `~/.kimi-code`) data source; scans `sessions/*/*/agents/main/wire.jsonl` only (other agents are sub-agents); `is_kimi_path` is the directory-boundary-safe predicate |

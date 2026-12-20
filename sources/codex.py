@@ -1,5 +1,8 @@
 """Codex data source (~/.codex/sessions/YYYY/MM/DD/rollout-*.jsonl).
 
+Codex compresses rollouts it has finished writing to rollout-*.jsonl.zst in place; both
+forms are the same record and are read through sources/transcript_io.py.
+
 The interface mirrors the existing Claude path in server.py:
 - scan_sessions(): incremental scan, auto-filters subagents
 - extract_metadata(jsonl_path): returns a meta dict aligned with Claude's
@@ -8,6 +11,7 @@ The interface mirrors the existing Claude path in server.py:
 import json
 import base64
 from sources.activity import activity_fields
+from sources import codex_heads, transcript_io
 import os
 from datetime import datetime, timezone
 from pathlib import Path
@@ -122,11 +126,53 @@ def _load_session_index() -> dict:
     return data
 
 
+def _compressed_head(jsonl_path) -> tuple:
+    """(session_meta or None, auto-review marker) of a compressed rollout, remembered.
+
+    One pass over the first _SUBAGENT_HEAD_LINES lines answers both _read_session_meta and
+    _is_subagent's turn_context check; sources/codex_heads.py keeps the answer across
+    processes while the file is unchanged. The session_meta comes back trimmed
+    (codex_heads.TRIMMED_FIELDS), whether or not it was cached.
+    """
+    try:
+        st = os.stat(jsonl_path)
+    except OSError:
+        return None, False
+    held = codex_heads.lookup(jsonl_path, st)
+    if held is None:
+        meta, auto_review = None, False
+        try:
+            with transcript_io.open_stream(jsonl_path) as f:
+                for i, line in enumerate(f):
+                    if i >= _SUBAGENT_HEAD_LINES:
+                        break
+                    try:
+                        d = json.loads(line)
+                    except Exception:
+                        continue
+                    if not isinstance(d, dict):
+                        continue
+                    if i == 0 and d.get("type") == "session_meta":
+                        payload = d.get("payload") or {}
+                        meta = payload if isinstance(payload, dict) else None
+                    if (d.get("type") == "turn_context"
+                            and (d.get("payload") or {}).get("model") == "codex-auto-review"):
+                        auto_review = True
+        except OSError:
+            return None, False
+        meta = codex_heads.trim(meta)
+        codex_heads.remember(jsonl_path, st, meta, auto_review)
+        held = meta, auto_review
+    meta, auto_review = held
+    return (dict(meta) if meta is not None else None), auto_review
+
+
 def _read_session_meta(jsonl_path: Path) -> Optional[dict]:
     """Read the first-line session_meta; return None if it's not a valid session_meta."""
+    if transcript_io.is_compressed(jsonl_path):
+        return _compressed_head(jsonl_path)[0]
     try:
-        with open(jsonl_path, "r", encoding="utf-8", errors="replace") as f:
-            line = f.readline()
+        line = transcript_io.first_line(jsonl_path).decode("utf-8", errors="replace")
         d = json.loads(line)
         if d.get("type") != "session_meta":
             return None
@@ -146,8 +192,10 @@ def _is_subagent(meta: dict, jsonl_path: Path) -> bool:
             if sub.get("thread_spawn"):
                 return True
     # Fallback: scan the first 10 turn_context lines; model == codex-auto-review is treated as guardian-like
+    if transcript_io.is_compressed(jsonl_path):
+        return _compressed_head(jsonl_path)[1]
     try:
-        with open(jsonl_path, "r", encoding="utf-8", errors="replace") as f:
+        with transcript_io.open_stream(jsonl_path) as f:
             for i, line in enumerate(f):
                 if i >= 10:
                     break
@@ -321,7 +369,7 @@ def _first_user_beyond_head(jsonl_path: Path) -> Optional[str]:
     """
     read = 0
     try:
-        with open(jsonl_path, "rb") as f:
+        with transcript_io.open_stream(jsonl_path) as f:
             while read < FIRST_USER_SCAN_MAX:
                 raw = f.readline()
                 if not raw:
@@ -359,14 +407,21 @@ def extract_metadata(jsonl_path: Path) -> Optional[dict]:
     except FileNotFoundError:
         return None
 
+    # `size` stays the file's own size: it stamps the scan-cache entry, which is current
+    # while the file's mtime and size are unchanged. The head/tail split is decided by the
+    # size of the content, which for a compressed rollout is its decompressed size.
     size = stat.st_size
     mtime = stat.st_mtime
+    try:
+        content = transcript_io.content_size(jsonl_path)
+    except OSError:
+        return None
 
     head_lines = []
     tail_lines = []
     try:
-        with open(jsonl_path, "rb") as f:
-            if size <= HEAD_BUFFER + TAIL_BUFFER:
+        with transcript_io.open_binary(jsonl_path) as f:
+            if content <= HEAD_BUFFER + TAIL_BUFFER:
                 # Small file: read it all; the head segment and tail segment use the same data
                 buf = f.read()
                 text = buf.decode("utf-8", errors="replace")
@@ -389,7 +444,7 @@ def extract_metadata(jsonl_path: Path) -> Optional[dict]:
         pass
 
     head_info = _scan_lines_for_metadata(head_lines, is_tail=False)
-    if head_info["first_user"] is None and size > HEAD_BUFFER + TAIL_BUFFER:
+    if head_info["first_user"] is None and content > HEAD_BUFFER + TAIL_BUFFER:
         head_info["first_user"] = _first_user_beyond_head(jsonl_path)
     tail_info = _scan_lines_for_metadata(tail_lines, is_tail=True)
 
@@ -409,7 +464,7 @@ def extract_metadata(jsonl_path: Path) -> Optional[dict]:
     first_user = head_info["first_user"] or tail_info["first_user"]
     # - user_turn_count is exact inside tail; for large files, clamp to at least 2 like Claude
     user_turn_count = tail_info["user_count"]
-    if size > HEAD_BUFFER + TAIL_BUFFER:
+    if content > HEAD_BUFFER + TAIL_BUFFER:
         user_turn_count = max(user_turn_count, 2)
     # A continued page or fork carries earlier turns in other files. Its own first user
     # message is not the session's first turn, so never report it as single-turn.
@@ -847,7 +902,7 @@ def extract_transcript(jsonl_path: Path) -> str:
     project_path = _normalize_project_path(cwd)
     # Codex filenames are rollout-<date>-<uuid>.jsonl, so stem is not the plain UUID.
     # Use session_meta.id to stay aligned with the card/API layer id.
-    sid = meta_raw.get("id") or jsonl_path.stem
+    sid = meta_raw.get("id") or transcript_io.logical_stem(jsonl_path)
     header = (f"# Session {sid}\n"
               f"Project: {project_path}\n"
               f"Raw lines: {total_lines}\n")
@@ -896,6 +951,7 @@ def resume_cursor(path, cursor):
             raise ValueError("invalid Codex source cursor") from exc
         if line < 0:
             raise ValueError("cursor must be nonnegative")
+        previous = transcript_io.current_path(previous)
         if previous.resolve() == Path(path).resolve():
             return line, False
         previous_meta = _read_session_meta(previous)
@@ -955,7 +1011,7 @@ def find_rollout_by_session_id(session_id: str, root: Path = None):
 
     direct = []
     for r in existing:
-        for p in r.rglob(f"rollout-*{session_id}*.jsonl"):
+        for p in transcript_io.rglob(r, f"rollout-*{session_id}*.jsonl"):
             meta = _read_session_meta(p)
             if meta and meta.get("id") == session_id:
                 direct.append((rollout_rank(p, meta), p))
@@ -967,7 +1023,7 @@ def find_rollout_by_session_id(session_id: str, root: Path = None):
     children = []  # (is_active, mtime, path_str, path, child_id)
     for r in existing:
         is_active = (r == CODEX_ROOT)
-        for p in r.rglob("rollout-*.jsonl"):
+        for p in transcript_io.rglob(r, "rollout-*.jsonl"):
             meta = _read_session_meta(p)
             if not meta:
                 continue
@@ -1003,7 +1059,7 @@ def scan_sessions(root: Path = None) -> Iterator[Path]:
     for r in roots:
         if not r.exists():
             continue
-        for jsonl_path in r.rglob("rollout-*.jsonl"):
+        for jsonl_path in transcript_io.rglob(r, "rollout-*.jsonl"):
             if _is_mainline(jsonl_path):
                 yield jsonl_path
 
@@ -1035,8 +1091,10 @@ def _is_mainline(jsonl_path: Path) -> bool:
 
 
 def _head_is_complete(jsonl_path: Path) -> bool:
+    if transcript_io.is_compressed(jsonl_path):
+        return True  # Codex compresses a rollout once it is finished writing it
     try:
-        with open(jsonl_path, "rb") as f:
+        with transcript_io.open_stream(jsonl_path) as f:
             for i, line in enumerate(f):
                 if i + 1 >= _SUBAGENT_HEAD_LINES and line.endswith(b"\n"):
                     return True

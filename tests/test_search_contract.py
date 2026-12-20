@@ -25,6 +25,7 @@ from unittest import mock
 
 import server
 from sources import antigravity, codex, codex_history, devin, kimi, markdown_plain, pi, search_text
+from tests.zstd_fixture import compress_in_place, zstd_available
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -35,6 +36,7 @@ CODEX_PAGED = "dddddddd-4444-4444-8444-dddddddddddd"
 CODEX_TRUNK = "ffffffff-5555-4555-8555-ffffffffffff"
 CODEX_FORK = "99999999-6666-4666-8666-999999999999"
 CODEX_SIDE = "88888888-7777-4777-8777-888888888888"
+CODEX_ZST = "77777777-8888-4888-8888-777777777777"
 KIMI_A = "session_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
 KIMI_B = "session_bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 DEVIN = "devin:devin-alpha"
@@ -204,6 +206,15 @@ class SearchContractTests(unittest.TestCase):
               "2026-01-02T02:00:00Z",
               base={"thread_id": CODEX_PAGED, "end_ordinal_exclusive": 3,
                     "end_byte_offset": prefix[-1]["end"]})
+        # Codex compresses rollouts it has finished writing, in place. Without a compressor
+        # this one stays plain and every row below still holds;
+        # test_compressed_rollouts_are_searched then skips.
+        compressed = write(f"rollout-2025-12-30T00-30-00-{CODEX_ZST}.jsonl", CODEX_ZST,
+                           [codex_message("user", "Tune the gramophone before the recital"),
+                            codex_message("assistant", "Gramophone tuned")],
+                           "2025-12-30T00:30:00Z")
+        if zstd_available():
+            self.compressed = [compress_in_place(compressed)]
         # A user fork and a side chat of one trunk: what came before the branch point is the
         # trunk's, so only the trunk is found by it.
         trunk = write(f"rollout-2026-01-02T03-00-00-{CODEX_TRUNK}.jsonl", CODEX_TRUNK,
@@ -273,6 +284,20 @@ class SearchContractTests(unittest.TestCase):
         return [r["id"] for r in self.search(query, **kwargs)]
 
     # ---------- contract ----------
+    def test_compressed_rollouts_are_searched(self):
+        if not getattr(self, "compressed", None):
+            self.skipTest("no zstd compressor on this machine")
+        before = {p: p.read_bytes() for p in self.compressed}
+        ids = {m["id"]: m["jsonl_path"] for m in server._cache.values()}
+        self.assertEqual(ids[CODEX_ZST], str(self.compressed[0]))
+        self.assertEqual(self.ids("gramophone"), [CODEX_ZST])
+        hit = server.search_sessions("gramophone")[0]
+        self.assertTrue(any(s.get("source_path") == str(self.compressed[0]) and s.get("line") == 2
+                            for s in hit["snippets"]), hit["snippets"])
+        self.assertEqual({p: p.read_bytes() for p in self.compressed}, before)
+        self.assertEqual([p for p in self.root.rglob("*") if p.name.endswith(".jsonl")
+                          and p.with_name(p.name + ".zst").exists()], [])
+
     def test_every_source_is_scanned(self):
         sources = {m.get("source", "claude") for m in server._cache.values()}
         self.assertTrue({"codex", "kimi", "antigravity", "pi", "devin"} <= sources, sources)
@@ -315,6 +340,7 @@ class SearchContractTests(unittest.TestCase):
         ("companionneedle answering", [AG_REWOUND], "Antigravity terms across both logs"),
         ("abandonedneedle", [], "rows an Antigravity rewind abandoned are not searchable"),
         ("orchard", [PI, CODEX_PAGED], "Pi and Codex both mention it"),
+        ("gramophone recital", [CODEX_ZST], "a Codex rollout compressed to .jsonl.zst"),
         ("devin widget audit", [DEVIN], "Devin"),
         ("widget payment", [CLAUDE_B], "AND across messages of one session only"),
         ("zzqxv-nothing", [], "no match"),

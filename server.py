@@ -36,6 +36,7 @@ from sources import pi as pi_source
 from sources import handoff, redact
 from sources import scan_cache, search_text
 from sources import session_identity, session_feed
+from sources import transcript_io
 
 # ---------- Config ----------
 HOST = "127.0.0.1"
@@ -3055,43 +3056,62 @@ def _rg_prefilter(terms, paths):
     path_strs.extend(companions)
     if not path_strs:
         return set()
+    # A compressed rollout answers through its search-text sidecar when one is fresh, read
+    # only: ripgrep must decompress the whole file for every term, about 20 s for 8,000
+    # Codex rollouts, while the sidecar holds the same message text in a few KB.
+    indexed_hits = set()
+    zipped = [p for p in path_strs if transcript_io.is_compressed(p)]
+    if zipped:
+        known = _fresh_sidecar_prefilter(terms, zipped)
+        if known is not None:
+            indexed_hits, covered = known
+            path_strs = [p for p in path_strs if p not in covered]
+    zip_args, zip_env = _rg_zip(path_strs)
+    if zip_args is None:
+        return None
     candidate = None  # None = unconstrained so far; intersect per term to implement AND
     for term in terms:
         # -i is case-insensitive, aligned with _search_session's lower()+substring
         # semantics. The pattern also admits the term split by Markdown syntax, in every
         # raw spelling of its characters (markdown_plain.raw_pattern).
         if _rg_gap_ok(rg_executable):
-            fixed = [rg_executable, "-l", "-i", "--no-messages",
-                     "-e", markdown_plain.raw_pattern(term), "--"]
+            pattern = ["-i", "--no-messages", "-e", markdown_plain.raw_pattern(term)]
         else:
-            fixed = [rg_executable, "-l", "-i", "-F", "--no-messages"]
+            pattern = ["-i", "-F", "--no-messages"]
             for form in _raw_forms(term):
-                fixed += ["-e", form]
-            fixed.append("--")
-        fixed_bytes = sum(len(os.fsencode(arg)) + 1 for arg in fixed)
-        batches = []
-        batch = []
-        batch_bytes = fixed_bytes
+                pattern += ["-e", form]
         # Later terms only need the files every earlier term was found in: a two-word
         # query used to read the whole library once per word.
         if candidate is not None:
             path_strs = [p for p in path_strs if companions.get(p, p) in candidate]
-        for path_str in path_strs:
-            arg_bytes = len(os.fsencode(path_str)) + 1
-            if batch and batch_bytes + arg_bytes > RIPGREP_ARG_CHUNK_BYTES:
-                batches.append(batch)
-                batch = []
-                batch_bytes = fixed_bytes
-            batch.append(path_str)
-            batch_bytes += arg_bytes
-        if batch:
-            batches.append(batch)
+        # A compressed file is listed with -c, not -l: -l stops reading at the first match,
+        # the zstd process ripgrep reads from then fails on a closed pipe, and ripgrep
+        # reports that as an error (exit 2) and can drop the file from its listing.
+        groups = (([p for p in path_strs if not transcript_io.is_compressed(p)], ["-l"]),
+                  ([p for p in path_strs if transcript_io.is_compressed(p)],
+                   [*zip_args, "-c", "-H", "--null"]))
+        batches = []
+        for group, mode in groups:
+            fixed = [rg_executable, *mode, *pattern, "--"]
+            fixed_bytes = sum(len(os.fsencode(arg)) + 1 for arg in fixed)
+            batch, batch_bytes = [], fixed_bytes
+            for path_str in group:
+                arg_bytes = len(os.fsencode(path_str)) + 1
+                if batch and batch_bytes + arg_bytes > RIPGREP_ARG_CHUNK_BYTES:
+                    batches.append((fixed, batch))
+                    batch, batch_bytes = [], fixed_bytes
+                batch.append(path_str)
+                batch_bytes += arg_bytes
+            if batch:
+                batches.append((fixed, batch))
 
         term_hits = set()
-        for path_batch in batches:
+        for fixed, path_batch in batches:
             cmd = [*fixed, *path_batch]
+            counted = "-c" in fixed
             try:
-                r = subprocess.run(cmd, capture_output=True, timeout=20)
+                r = subprocess.run(cmd, capture_output=True, timeout=60 if counted else 20,
+                                   env=zip_env if counted else None)
             except subprocess.TimeoutExpired:
                 _warn_search_fallback("ripgrep prefilter timed out")
                 return None
@@ -3102,14 +3122,54 @@ def _rg_prefilter(terms, paths):
             if r.returncode not in (0, 1):
                 _warn_search_fallback(f"ripgrep prefilter exited with status {r.returncode}")
                 return None
-            term_hits.update(
-                ln for ln in r.stdout.decode("utf-8", "replace").splitlines() if ln
-            )
+            for ln in r.stdout.splitlines():
+                if counted:
+                    ln = ln.partition(b"\0")[0]
+                if ln:
+                    term_hits.add(os.fsdecode(ln) if counted else ln.decode("utf-8", "replace"))
         term_hits = {companions.get(p, p) for p in term_hits}
         candidate = term_hits if candidate is None else (candidate & term_hits)
         if not candidate:
             break  # one term already has no intersection, so AND result is empty
-    return candidate or set()
+    return (candidate or set()) | indexed_hits
+
+
+def _fresh_sidecar_prefilter(terms, paths):
+    """(paths whose fresh sidecar holds every term, paths a fresh sidecar answered for).
+
+    Reads sidecars only: never builds, refreshes or queues one, so the Agent CLI stays
+    read-only. None when no sidecar store or ripgrep is available.
+    """
+    store = _search_text_dir()
+    rg_executable = _find_ripgrep()
+    if store is None or not rg_executable:
+        return None
+    items = _search_text_items(paths)
+    indexed = search_text.prefilter(terms, items, store, rg_executable, 0,
+                                    RIPGREP_ARG_CHUNK_BYTES, gaps=_rg_gap_ok(rg_executable),
+                                    readonly=True)
+    if indexed is None:
+        return None
+    hits, unindexed = indexed
+    return hits, {source for source, _ in items}.difference(unindexed)
+
+
+def _rg_zip(path_strs):
+    """ripgrep arguments and environment for searching these paths, compressed ones included.
+
+    ripgrep reads a `.zst` file with -z by running the `zstd` command, which a GUI or
+    background launcher may not have on PATH; its line numbers and byte offsets are then
+    those of the decompressed content, the coordinates every reader uses. Return
+    ([], None) when no path is compressed, and (None, None) when some are but no `zstd`
+    command exists, so the caller falls back to reading files itself.
+    """
+    if not any(transcript_io.is_compressed(p) for p in path_strs):
+        return [], None
+    env = transcript_io.search_zip_env()
+    if env is None:
+        _warn_search_fallback("compressed sessions need the zstd command for ripgrep")
+        return None, None
+    return ["-z"], env
 
 
 def _search_text_dir():
@@ -3268,8 +3328,11 @@ def _rg_matching_lines(terms, paths, long_line_paths=()):
     rg_executable = _find_ripgrep()
     if not rg_executable:
         raise RuntimeError("ripgrep executable not found")
+    zip_args, zip_env = _rg_zip(paths)
+    if zip_args is None:
+        raise RuntimeError("compressed sessions need the zstd command for ripgrep")
     fixed = [rg_executable, "--no-messages", "-a", "-i", "-n", "-b", "-H", "--null",
-             "--no-heading", "--color", "never"]
+             "--no-heading", "--color", "never", *zip_args]
     gaps = _rg_gap_ok(rg_executable)
     if _rg_has_pcre2(rg_executable):
         # Skip occurrences inside JSON keys ("timestamp", "sessionId", ...), which appear
@@ -3308,7 +3371,7 @@ def _rg_matching_lines(terms, paths, long_line_paths=()):
     for args, path_batch in batches:
         try:
             proc = subprocess.Popen([*args, *path_batch], stdout=subprocess.PIPE,
-                                    stderr=subprocess.DEVNULL)
+                                    stderr=subprocess.DEVNULL, env=zip_env)
         except OSError as e:
             raise RuntimeError(f"ripgrep could not start ({type(e).__name__})")
         try:
@@ -3347,7 +3410,7 @@ def _codex_long_line(path, offset):
     keeps a missing final newline missing, so the caller still skips an unfinished record.
     """
     try:
-        with open(path, "rb") as f:
+        with transcript_io.open_binary(path) as f:
             f.seek(offset)
             if search_text.codex_ruled_out(f.read(512)):
                 return None
@@ -3356,6 +3419,34 @@ def _codex_long_line(path, offset):
     except OSError:
         return None
     return line[:-1] if line.endswith(b"\n") else line
+
+
+def _codex_long_lines(path, offsets):
+    """{offset: line} for each offset _codex_long_line would return a line for.
+
+    Reads the content forward once, so a compressed file is decompressed once however many
+    of its long lines matched. Offsets must be line starts, as ripgrep reports them.
+    """
+    found = {}
+    if not offsets:
+        return found
+    try:
+        with transcript_io.open_stream(path) as f:
+            position = 0
+            for offset in sorted(set(offsets)):
+                while position < offset:
+                    chunk = f.read(min(offset - position, 1 << 20))
+                    if not chunk:
+                        return found
+                    position += len(chunk)
+                line = f.readline()
+                position += len(line)
+                if not line or search_text.codex_ruled_out(line[:512]):
+                    continue
+                found[offset] = line[:-1] if line.endswith(b"\n") else line
+    except OSError:
+        pass
+    return found
 
 
 def _search_by_matching_lines(terms, entries, chains, read=None):
@@ -3423,14 +3514,23 @@ def _search_by_matching_lines(terms, entries, chains, read=None):
         else:
             if path not in sizes:
                 try:
-                    sizes[path] = os.path.getsize(path)
+                    sizes[path] = transcript_io.content_size(path)
                 except OSError:
                     sizes[path] = 0
-            for _, number, offset, raw in same_file():
-                if raw is None:
+            rows = same_file()
+            if transcript_io.is_compressed(path):
+                # Fetch every long line of a compressed file in one decompressing pass:
+                # one read per line decompressed the whole file again for each, which for
+                # a large archive was minutes per search.
+                rows = list(rows)
+                long_lines = _codex_long_lines(path, [r[2] for r in rows if r[3] is None])
+                rows = [(r[0], r[1], r[2], long_lines.get(r[2]) if r[3] is None else r[3])
+                        for r in rows]
+            for _, number, offset, raw in rows:
+                if raw is None and not transcript_io.is_compressed(path):
                     raw = _codex_long_line(path, offset)
-                    if raw is None:
-                        continue
+                if raw is None:
+                    continue
                 # A final line without a newline is still being written; the history
                 # reader skips it, so search does too.
                 if offset + len(raw) + 1 > sizes[path]:

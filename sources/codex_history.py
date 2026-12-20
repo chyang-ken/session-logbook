@@ -14,11 +14,15 @@ A sub-agent is a third case and not a branch at all: Codex spawns it as a thread
 own, with its own id, its own ordinals from 0, and its whole record in its own file. Its
 lineage names the thread that started it; it never points into another file.
 """
+import contextlib
 import hashlib
 import json
 import re
+import threading
 from datetime import datetime
 from pathlib import Path
+
+from sources import transcript_io
 
 # Rollout filenames observed so far always contain their session_meta.id, which makes the
 # name a cheap candidate filter for same-id siblings. It is only a filter: identity is
@@ -30,7 +34,7 @@ def read_segment(path, stop=None, start=0, first_line=1):
     path = Path(path).resolve()
     records, issues, offset = [], [], start
     try:
-        with path.open('rb') as stream:
+        with transcript_io.open_binary(path) as stream:
             stream.seek(start)
             line = first_line - 1
             while stop is None or offset < stop:
@@ -63,7 +67,7 @@ def read_segment(path, stop=None, start=0, first_line=1):
 def boundary_ordinal(path, byte):
     """Read only the record ending at an explicit byte boundary, never the tail."""
     try:
-        with Path(path).open('rb') as stream:
+        with transcript_io.open_binary(path) as stream:
             stream.seek(0, 2)
             if byte <= 0 or byte > stream.tell():
                 return None
@@ -99,7 +103,7 @@ def segment_alias(path, meta):
     sid = meta.get('id')
     if not sid or meta.get('session_id') != sid or meta.get('history_mode') != 'paginated':
         return None
-    parts = Path(path).stem.rsplit('_', 1)
+    parts = transcript_io.logical_stem(path).rsplit('_', 1)
     if (len(parts) == 2 and parts[0].endswith('-' + sid) and
             re.fullmatch(r'[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}', parts[1])):
         return parts[1]
@@ -282,14 +286,38 @@ def _opening_instant(path):
     later page be skipped without parsing megabytes of records to learn it is later.
     """
     try:
-        with Path(path).open('rb') as stream:
-            row = json.loads(stream.readline())
+        row = json.loads(transcript_io.first_line(path))
     except (OSError, ValueError, UnicodeError):
         return None
     return _epoch(row.get('timestamp')) if isinstance(row, dict) else None
 
 
 _IDENTITY_CACHE = {}
+_SHARED = threading.local()
+
+
+@contextlib.contextmanager
+def shared_metadata_index():
+    """Let every resolve() in this block reuse one index of the library's rollouts.
+
+    resolve() indexes every rollout's identity the first time it meets a history_base
+    boundary. A caller resolving many histories at once (a search over every continued
+    session) would otherwise index the whole library once per history; with thousands of
+    rollouts that was seconds per search. The block is one request, so the library is
+    taken as it was when the index was built.
+    """
+    outer = getattr(_SHARED, "holder", None)
+    if outer is None:
+        _SHARED.holder = {}
+    try:
+        yield
+    finally:
+        if outer is None:
+            _SHARED.holder = None
+
+
+def _real(candidate):
+    return transcript_io.real(candidate)
 
 
 def _identity(candidate):
@@ -333,23 +361,28 @@ def resolve(path):
         for root in (codex.CODEX_ROOT, codex.CODEX_ARCHIVED_ROOT):
             if not root.exists():
                 continue
-            for candidate in root.rglob(pattern):
+            for candidate in transcript_io.rglob(root, pattern):
                 owner, _alias = _identity(candidate)
                 if owner == sid:
-                    found.add(candidate.resolve())
+                    found.add(_real(candidate))
         return found
 
     def boundaries(sid, byte, logical_owner=None):
         nonlocal metadata_index
+        holder = getattr(_SHARED, "holder", None)
+        if metadata_index is None and holder is not None and "index" in holder:
+            metadata_index = holder["index"]
         if metadata_index is None:
             metadata_index = {}
+            if holder is not None:
+                holder["index"] = metadata_index
             for root in (codex.CODEX_ROOT, codex.CODEX_ARCHIVED_ROOT):
                 if root.exists():
-                    for candidate in root.rglob('rollout-*.jsonl'):
+                    for candidate in transcript_io.rglob(root, 'rollout-*.jsonl'):
                         owner, alias = _identity(candidate)
-                        metadata_index.setdefault(owner, set()).add(candidate.resolve())
+                        metadata_index.setdefault(owner, set()).add(_real(candidate))
                         if alias:
-                            metadata_index.setdefault((owner, alias), set()).add(candidate.resolve())
+                            metadata_index.setdefault((owner, alias), set()).add(_real(candidate))
         identity = (logical_owner, sid) if logical_owner else sid
         key = (identity, byte)
         if key not in boundary_indexes:
@@ -555,7 +588,7 @@ def require_complete(history):
 
 def cursor_position(history, source, line):
     """Locate a physical cursor; reject cursors in replaced or unrelated branches."""
-    source = str(Path(source).resolve())
+    source = str(transcript_io.current_path(source).resolve())
     own = [r for r in history['records'] if r['path'] == source]
     if not own:
         raise ValueError('cursor source is not in the effective history')

@@ -30,6 +30,7 @@ from sources import codex as codex_source
 from sources import devin as devin_source
 from sources import kimi as kimi_source
 from sources import pi as pi_source
+from sources import transcript_io
 
 
 SUPPORTED_SOURCES = ("claude", "codex", "kimi", "antigravity", "devin", "pi")
@@ -80,7 +81,7 @@ def detect_source(path: Path) -> Optional[str]:
         return "claude"
 
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        with transcript_io.open_stream(path) as handle:
             for _ in range(12):
                 raw = handle.readline()
                 if not raw:
@@ -207,7 +208,7 @@ def iter_session_paths(
         for root in (codex_source.CODEX_ROOT, codex_source.CODEX_ARCHIVED_ROOT):
             if not root.exists():
                 continue
-            for path in root.rglob("rollout-*.jsonl"):
+            for path in transcript_io.rglob(root, "rollout-*.jsonl"):
                 meta = codex_source._read_session_meta(path)
                 if not meta:
                     continue
@@ -323,7 +324,7 @@ def _project_id_terms(path: Path, terms: list[str]) -> set:
         return set()
     ids = set()
     try:
-        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+        with transcript_io.open_text(path) as handle:
             for line in handle:
                 if any(term in line.lower() for term in wanted):
                     try:
@@ -476,8 +477,9 @@ def search_sessions(
 
     # Phase 1: which sessions to read, and what each already matched by metadata.
     todo, entries = [], []
+    continuation_set = set(continuations)  # asked once per candidate path
     for path in paths:
-        inherited = path in continuations
+        inherited = path in continuation_set
         if (not inherited and not devin_source.is_devin_path(path)
                 and prefiltered is not None
                 and str(path) not in prefiltered
@@ -815,10 +817,13 @@ def _resolve_uuid(target, source, project, include_subagents):
             matches[key] = item
     if not matches:
         if len(prefix) == len(UUID_PATTERN) and source in (None, "codex"):
+            # A compressed rollout is read like a plain one; one that matched by name and
+            # still owns nothing could not be decompressed, or does not hold this id.
             for root in (codex_source.CODEX_ROOT, codex_source.CODEX_ARCHIVED_ROOT):
                 if next(root.rglob(f"rollout-*{prefix}*.jsonl.zst"), None) is not None:
                     raise SessionNotFound(f"no readable session owns {target!r}; a compressed "
-                                          "Codex filename matches, but ownership is unverified")
+                                          "Codex file has this id in its name, but it could not "
+                                          "be decompressed or does not hold this id")
         if len(prefix) < 8:
             return None
         raise SessionNotFound(f"no readable session owns ID or ID prefix {target!r}")
@@ -844,7 +849,8 @@ def resolve_target(
     if candidate.is_file():
         session_metadata(candidate)
         return candidate.resolve()
-    if ("/" in target or target.endswith(".jsonl")) and not candidate.exists():
+    if (("/" in target or target.endswith((".jsonl", transcript_io.COMPRESSED_SUFFIX)))
+            and not candidate.exists()):
         raise SessionNotFound(f"session path does not exist: {candidate}")
 
     if _uuid_target(target):
@@ -886,7 +892,7 @@ def resolve_target(
 def _line_count(path: Path) -> int:
     count = 0
     last = b""
-    with open(path, "rb") as handle:
+    with transcript_io.open_stream(path) as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
             count += chunk.count(b"\n")
             last = chunk[-1:]
@@ -948,7 +954,7 @@ def _codex_context(path, after_line=0, cursor_source_path=None, historical_termi
             from sources import history_index
             # A branch's cursor is in its own records; the parent's part is not exported.
             plan = codex_history.export_scope(path, history_index.plan(path, codex_history.resolve))
-            source = str(Path(source).resolve())
+            source = str(transcript_io.current_path(source).resolve())
             matches = [i for i, s in enumerate(plan['segments']) if s['path'] == source]
             if not matches:
                 raise ValueError('cursor source is not in the effective history')
@@ -967,13 +973,14 @@ def _codex_context(path, after_line=0, cursor_source_path=None, historical_termi
     scope = history if history is not None else scope
     rows = history['records'] if history is not None else records
     issues = history['issues'] if history is not None else (issues or [])
-    changed = bool(cursor_source_path and Path(cursor_source_path).resolve() != Path(path).resolve())
+    changed = bool(cursor_source_path and
+                   transcript_io.current_path(cursor_source_path).resolve() != Path(path).resolve())
     if str(after_line).startswith('cx1:'):
         import base64
         _, encoded, number = str(after_line).split(':')
         cursor_source_path = base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4)).decode()
         after_line = int(number)
-        changed = Path(cursor_source_path).resolve() != Path(path).resolve()
+        changed = transcript_io.current_path(cursor_source_path).resolve() != Path(path).resolve()
     after_line = int(after_line)
     if records is None and after_line:
         source = cursor_source_path or path
@@ -1031,13 +1038,15 @@ def _observe_codex(path, args):
     codex_history.require_complete(plan)
     sid = session_metadata(path)['id']
     segments = [s for s in plan['segments'] if s['session_id'] == sid]
-    source = str(Path(args.cursor_source_path).resolve()) if args.cursor_source_path else None
+    source = (str(transcript_io.current_path(args.cursor_source_path).resolve())
+              if args.cursor_source_path else None)
     def decode(value):
         if not str(value).startswith('cx1:'):
             return None, int(value)
         import base64
         _, encoded, line = str(value).split(':')
-        return str(Path(base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4)).decode()).resolve()), int(line)
+        decoded = base64.urlsafe_b64decode(encoded + '=' * (-len(encoded) % 4)).decode()
+        return str(transcript_io.current_path(decoded).resolve()), int(line)
     ns, native = decode(args.native_line_cursor)
     cs, conversation = decode(args.cursor_line)
     identities = {value for value in (source, ns, cs) if value is not None}
@@ -1311,7 +1320,7 @@ def read_evidence(path: Path, line: int, context: int = 1, max_chars: int = 12_0
     start = max(1, line - max(0, context))
     end = line + max(0, context)
     selected = []
-    with open(path, "r", encoding="utf-8", errors="replace") as handle:
+    with transcript_io.open_text(path) as handle:
         for line_number, raw in enumerate(handle, start=1):
             if line_number < start:
                 continue

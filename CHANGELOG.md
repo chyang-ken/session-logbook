@@ -6,6 +6,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- Read Codex sessions that Codex compressed to `.jsonl.zst`. Codex compresses a rollout once it has finished writing it, including threads its app still shows as open; Logbook looked only for `.jsonl` files, so those sessions (about 8,000 of 8,250 rollouts on one machine) were missing from the dashboard, from search and from every lookup by id, and the Agent CLI refused them as "ownership unverified". They now read exactly like the plain file they were: the id comes from the decompressed session_meta, `[L#]` anchors and cursors count lines of the decompressed content (a cursor taken before compression still resumes), and source files are never written. Decompression uses the system's zstd library, Python 3.14's `compression.zstd` or the `zstd` command, with no new dependency. Agent CLI search takes the same time as before while covering the added sessions. See `docs/decisions/2026-12-20-compressed-codex-rollouts.md`.
+
 ### Removed
 - The Projects view. Most of its folder groups held one or two sessions (1,000 of 1,058 groups across one maintainer's full history), so it filed sessions instead of finding them. The Status view keeps its Recent, Starred, Dusty and Archived sections. "Archive all" on a project group goes with it; archive sessions one at a time from their cards. `GET /api/session-feed?view=project` and its `project` filter are refused, and the Status directory's groups now carry only `scope`, `key` and `count`. A dashboard left on Projects opens on the timeline. See `docs/decisions/2026-12-20-remove-project-view.md`.
 
