@@ -64,6 +64,9 @@ The nine below were written over two days by parallel branches and are best read
 
 ### Retrieval, sources and scope
 
+- [`2026-12-20-remove-project-view.md`](2026-12-20-remove-project-view.md) — the project
+  view is removed (most folder groups held one or two sessions); Status keeps its sections,
+  and cards name their project for people (`my-app · web/src`, worktrees folded in).
 - [`2026-12-10-long-conversation-reader.md`](2026-12-10-long-conversation-reader.md) — the
   reader draws folded text when it opens, skips laying out off-screen blocks of a very long
   conversation, and redraws a live one only from the first block that changed.

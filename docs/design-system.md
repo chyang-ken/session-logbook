@@ -114,7 +114,7 @@ font-mono:  self-hosted JetBrains Mono / Fira Code / SF Mono / Menlo / PingFang 
 - session id, jsonl path, size, time (numeric-alignment semantic)
 - the "action verb" in a button label (the `.btn` system: mono / uppercase / letter-spacing 0.1em / 10px)
 - code block / inline code / git status letters
-- **chrome controls / labels**: the top-bar filter trigger (`.source-filter-trigger` "All Sessions"), toggle labels (`.oneshot-toggle` "Hide 1-round"), count, source badges (`.source-chip`), caret, group header, recent-days chip — **chrome speaks mono, uniformly**. Note: using `inherit` / not declaring a font inherits the body's sans, which is the wrong font for a chrome element; you must explicitly set `var(--font-mono)` (judge by the **actual rendered** font, not by whether a token was used — many elements inherit from a mono parent and are already correct).
+- **chrome controls / labels**: the top-bar filter trigger (`.source-filter-trigger` "All Sessions"), toggle labels (`.oneshot-toggle` "Hide 1-round"), count, source badges (`.source-chip`), caret, recent-days chip — **chrome speaks mono, uniformly**. Note: using `inherit` / not declaring a font inherits the body's sans, which is the wrong font for a chrome element; you must explicitly set `var(--font-mono)` (judge by the **actual rendered** font, not by whether a token was used — many elements inherit from a mono parent and are already correct).
 
 **When to use sans**:
 - headings, body text, filename / path text (filenames use `.file-rel` = `var(--font-body)` sans, same font as body; this used to hardcode a separate system font stack and has been pulled back into the token)
@@ -129,7 +129,7 @@ font-mono:  self-hosted JetBrains Mono / Fira Code / SF Mono / Menlo / PingFang 
 | 9 | tiny chip / label (`.source-chip`, `.conv-qa-other-tag`) |
 | 10 | detail mono (id, size, time, `.btn` label, `.conv-ts`) |
 | 11 | small UI / secondary mono (header filters, count, search-match, inline code, fold-hint) |
-| 12 | group header, recent-days, QA text, empty-state hint, conv table |
+| 12 | recent-days, QA text, empty-state hint, conv table |
 | 13 | tight-leading list body (`.msgs`, `.conv-text`, conv h3) |
 | 14 | body (`html,body`), card title (weight 600), conv markdown h2 |
 | 15 | standalone body (reading mode +2) |
@@ -194,12 +194,6 @@ remaining viewport instead of assuming a fixed header height.
 How `.file-actions` does it: absolute against the row's right edge, with a linear-gradient softly fading into the row's hover bg.
 
 Don't stuff buttons into the end of the row and crowd out the filename column.
-
-### 5.3 group header actions
-
-- the group header is mono 12px overall → its buttons follow the same font and size, in a **plain text-link style**
-- don't add a border to labels like `Files` / `Archive all` — group headers don't need chip-ification
-- hover recolors per table §2 (Files → accent, Archive all → rust)
 
 ### 5.4 The `.btn` system (card actions / conv-head actions)
 

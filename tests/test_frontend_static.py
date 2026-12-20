@@ -37,6 +37,10 @@ class TestViewToggleContract(unittest.TestCase):
         buttons = re.findall(r'<button type="button" data-view="([^"]+)"', html)
         self.assertEqual(buttons, modes)
         self.assertIn("status", modes)
+        # The project view was removed; a saved "projects" falls back to the timeline.
+        self.assertNotIn("projects", modes)
+        self.assertNotIn("view: 'project'", html)
+        self.assertNotIn("'project'", re.search(r"function feedFilters\(\) \{.*?\n\}", html, re.S).group(0))
 
 
 class TestOfflineAssetContract(unittest.TestCase):

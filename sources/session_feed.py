@@ -7,25 +7,9 @@ import time
 import uuid
 from collections import OrderedDict
 from dataclasses import dataclass
-from functools import lru_cache
 from threading import Lock
 
 from sources.activity import activity_time
-
-
-@lru_cache(maxsize=8192)
-def project_key(path):
-    """Match the dashboard's two-level key, including deleted worktree paths."""
-    path = re.sub(r"/\.worktrees/.+$|/\.claude/worktrees/.+$", "", path or "")
-    if not path:
-        return "No workspace"
-    home = re.fullmatch(r"/(?:Users|home)/[^/]+(?:/(.*))?", path)
-    if home:
-        path = home.group(1) or ""
-        if not path:
-            return "~"
-    parts = [part for part in path.split("/") if part]
-    return "/".join(parts[-2:]) or "(root)"
 
 
 @dataclass(frozen=True)
@@ -35,7 +19,6 @@ class Filters:
     hide_suspected: bool
     recent_days: int
     scope: str
-    project: str
 
     def scope_for(self, card, now):
         if card["archived"]:
@@ -114,29 +97,12 @@ class Snapshot:
                 expires = min(expires, math.ceil(active_at + filters.recent_days * 86400))
             if (filters.view == "timeline" and scope == "archived") or (filters.scope and scope != filters.scope):
                 continue
-            if filters.view in ("project", "status"):
-                # The status view is the project view without the project level: one group
-                # per scope, keyed "" (project_key never returns ""), so the dashboard pages
-                # a whole section through the same window machinery as a project group.
-                path = card.get("project_path") or ""
-                key = project_key(path) if filters.view == "project" else ""
-                if filters.project and key != filters.project:
-                    continue
-                if not filters.project:
-                    group = groups.get((scope, key))
-                    if group is None:
-                        group = groups[scope, key] = dict(scope=scope, key=key, count=0,
-                            mostRecent=activity_time(card), recentCount=0, paths={},
-                            current_path=path if key else "")
-                    group["count"] += 1
-                    if active_at >= now - 86400:
-                        group["recentCount"] += 1
-                        expires = min(expires, math.floor(active_at + 86400) + 1)
-                    if key:
-                        group["paths"][path or "No workspace"] = None
+            if filters.view == "status":
+                # One group per scope, keyed "": the directory of section counts, and the key
+                # the dashboard pages a whole section by.
+                group = groups.setdefault(scope, dict(scope=scope, key="", count=0))
+                group["count"] += 1
             ids.append(sid)
-        for group in groups.values():
-            group["paths"] = list(group["paths"])
         return (ids, list(groups.values()), source_total, hidden), expires
 
 
@@ -154,13 +120,14 @@ class SessionFeed:
 
         view, days, hide = get("view", "timeline"), get("recent_days", "7"), get("hide_suspected", "0")
         scope = get("scope")
-        if (view not in ("timeline", "project", "status") or hide not in ("0", "1")
+        # A project filter belonged to the removed project view; refuse it rather than ignore it.
+        if (view not in ("timeline", "status") or hide not in ("0", "1")
                 or scope not in ("", "recent", "starred", "dusty", "archived")
-                or (get("project") and view != "project")):
+                or get("project")):
             raise ValueError("invalid session feed filter")
         filters = Filters(view, get("source", "all"), hide == "1",
                           0 if days == "all" else _number(days, 1, 36500, "recent_days"),
-                          scope, get("project"))
+                          scope)
         limit = _number(get("limit", "50"), 1 if view == "timeline" else 0, 200, "limit")
         loaded = _number(get("loaded", str(limit)), 0, 2**31 - 1, "loaded")
         cursor, since = get("cursor"), get("since")

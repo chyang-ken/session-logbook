@@ -88,15 +88,17 @@ classification framework, scoring system, or edge-case matrix in advance.
 
 ## Existing organization is secondary
 
-The current project view and its four zones remain useful compatibility tools. They are not the
-product's primary lifecycle model.
+The status view's four zones remain a useful compatibility tool. They are not the product's
+primary lifecycle model. The project view that split each zone by folder was removed on
+2026-12-20 (see `docs/decisions/2026-12-20-remove-project-view.md`): sessions are no longer
+filed by folder, and a card names its project instead.
 
 ### Four-zone hierarchy
 
 | Zone | Entry condition | Default | Purpose |
 |---|---|---|---|
 | ⭐ Starred | Starred manually | Expanded | "I want to remember this" |
-| 🔥 Recent | conversation activity ≥ now − N days | Expanded | Newer Sessions in the project view |
+| 🔥 Recent | conversation activity ≥ now − N days | Expanded | Newer Sessions in the status view |
 | 🕸 Dusty | conversation activity < now − N days | Collapsed | Auto-accumulation zone |
 | 📦 Archived | Archived manually | Collapsed | "Out of sight" |
 
@@ -108,7 +110,7 @@ is available, fall back to source modification time; filesystem time still detec
 
 ### Time decay
 
-Within the project view, once a Session has been untouched for N days, it automatically drops into
+Within the status view, once a Session has been untouched for N days, it automatically drops into
 the collapsed Dusty zone.
 
 N is adjustable: the frontend toggles between 7 / 14 / 21 d (persisted in localStorage); the initial default equals the backend's `DUSTY_AFTER_DAYS`.
