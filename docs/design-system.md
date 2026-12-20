@@ -147,9 +147,11 @@ Exception: `.group-dots` at 7px is a decorative dot (not text), so it stays.
 
 Spacing values come from a limited scale — don't just type a number: **2 / 4 / 6 / 8 / 10 / 12 / 16 / 20 / 24 / 28** (plus large whitespace 40 / 48 / 60 / 64). One-off deviations (5/7/9/11/18…) should snap back to the nearest step — unless a comment states it's "deliberately tuned for alignment" (e.g. the icon midline in §6.1, a negative margin offset, or asymmetric padding that reserves room for a caret), in which case leave it alone.
 
-- card padding: `14px 16px 12px` (top / sides / bottom, the bottom slightly tighter so the foot hugs the edge); right-column (repo) cards tighten vertically to `11px…9px` (register differentiation)
+- card padding: `11px 14px 10px 32px` (compact vertical rhythm with room for the persistent collapse chevron); right-column (repo) cards tighten slightly further
 - row padding: `6px 20px` (`.file-row`, card-embedded rows)
-- card spacing: `margin-bottom: 8px`
+- card spacing: `margin-bottom: 7px`
+- card previews strip common Markdown syntax (`cardPlainPreview`) and clamp message lines to 2 lines; search match snippets render above message previews when present
+- card session IDs show `shortId` with full ID in `title`, copying the full ID on click
 - **modal header horizontal padding is uniformly 24** (`.conv-head` / `.files-head` / `.qq-head` all the same; qq's entire head/body/foot is internally consistent at 24 horizontal) — same-role modal headers must share the same geometry (§5.5)
 - button inner padding:
   - large mono-label button (`.btn`): `8px 12px`
@@ -162,12 +164,30 @@ Spacing values come from a limited scale — don't just type a number: **2 / 4 /
 
 ### Dashboard header
 
-Keep search and its utility buttons on the first row. Source, view, and suspected-run
-filters share a compact second row, with count and live status aligned to its end.
-Filters wrap together on narrow windows without shrinking the search field. Search
-syntax belongs in its help tooltip, not a long placeholder. A checked box carries
-selection while its explicit filter label stays neutral. The content area fills the
-remaining viewport instead of assuming a fixed header height.
+Keep source filter, view toggle, search, suspected-run filter, collapse-all, refresh,
+count/live status, and the Prompt Queue trigger on one compact row on wide viewports
+(wrapping cleanly at narrower widths). Search syntax belongs in its help tooltip, not
+a long placeholder. A checked box carries selection while its explicit filter label
+stays neutral. The Prompt Queue trigger uses the light mono utility style with an
+inline count badge instead of floating over cards. The content area fills the remaining
+viewport instead of assuming a fixed header height.
+
+### Conversation reader header and body
+
+- Keep `.conv-head` to two rows at rest: title/source/actions on row 1 and turn
+  navigation plus Note and Find triggers on row 2.
+- Move forensic metadata (full session ID, file size, timestamp, source path, source
+  file details, and verbose multi-file stream summary) into the on-demand Details
+  popover. Keep active warnings, earlier-record banners, fork lineage, and single-file
+  jump notices visible in `.conv-notices`.
+- Collapse `.conv-head-find` by default; expand it via the Find trigger, `Cmd/Ctrl+F`,
+  or `seedConvFind`.
+- Group 3+ consecutive tool calls into an expandable `.conv-tools-grouped` summary bar
+  that shows total count, top tool breakdown, and any error count in `--rust`.
+- Use monochrome Feather SVGs from `ICONS` for system events and subagent spawns rather
+  than raw emoji glyphs.
+- Branch tree dialog uses the unified `ICONS.close` button and opens on `Whole tree`
+  when launched from a root session that has branches.
 
 ### 5.1 Card top-right / right-side icon buttons (hover affordance)
 
@@ -228,7 +248,7 @@ The interface principle: make important state such as "time decay / source ident
 
 - **Undo over confirm**: destructive / not-one-click-undoable operations (archive, Archive all) → `toast(msg, {action:{label:'Undo', fn}})`. A toast with an action is clickable and stays for 5s. The rollback uses the already-stored `oldScope` / snapshot, at zero cost.
 - **An empty state is not a dead end (C3)**: each empty state is typed and offers a way out — `.empty-title` + `.empty-hint` + `.empty-action` (a dashed ghost button, hover → accent). Empty source filter → "Show all sources"; empty search → echo the query back + "Clear search"; zero sessions → plain language pointing at the real workflow; empty Starred → an invitation rather than "— nothing —".
-- **Loading uses a skeleton, not a blank screen (C3)**: heavy operations (opening a conversation, Files) use `.skeleton-line` (shimmer) to pre-occupy the layout — it reads as "working" better than a spinner and reduces CLS.
+- **Loading uses a skeleton, not a blank screen (C3)**: heavy operations (opening a conversation, Files, and search while waiting for the first matching page) use `.skeleton-line` / `.skeleton-card` (shimmer) to pre-occupy the layout — it reads as "working" better than a spinner and reduces CLS. In Status view during search, empty sections are hidden and single-sided matches center cleanly.
 - **Errors are retryable (C4)**: read-only operation failures uniformly offer an `.empty-action` / link-style Retry (re-entering the original fetch function) plus an explanation; a list failure spells out "the dashboard will reconnect automatically." Don't let a read-only failure throw you into a dead end.
 - All animations are backstopped by the global `* { animation:none; transition:none }` under `@media (prefers-reduced-motion: reduce)`.
 

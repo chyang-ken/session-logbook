@@ -40,6 +40,19 @@ assert.equal(blocks[3].html, '', 'an unknown turn draws no element');
 assert.equal(convTurnsHtml(turns), blocks.map(b => b.html).join(''));
 assert.deepEqual(convTurnBlocks(turns.slice(3), 3).map(b => [b.start, b.end]), [[3,4],[4,5],[5,6]]);
 
+// Runs of 3+ consecutive tool calls group into one expandable summary bar with error count.
+const toolRun = [
+  {type:'tool', name:'Bash'},
+  {type:'tool', name:'Read'},
+  {type:'tool', name:'Bash', is_error:true},
+];
+const groupedBlocks = convTurnBlocks(toolRun);
+assert.equal(groupedBlocks.length, 1);
+assert.ok(groupedBlocks[0].html.includes('conv-tools-grouped'));
+assert.ok(groupedBlocks[0].html.includes('3 tool calls'));
+assert.ok(groupedBlocks[0].html.includes('Bash ×2, Read ×1'));
+assert.ok(groupedBlocks[0].html.includes('1 error'));
+
 // A live update keeps every block before the one holding the turn before the first change.
 const more = turns.concat([{type:'tool',name:'t4'}]);
 assert.equal(convBlocksToKeep(blocks, turns, turns), 4, 'nothing changed: only the last block is redrawn');

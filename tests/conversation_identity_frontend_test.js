@@ -245,6 +245,12 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
                        [['root',0,2], ['left',1,1], ['leaf',2,0], ['right',1,0]]);
       assert.deepEqual(rows.filter(r => r.current).map(r => r.key), [current]);
     }
+    const rNodes = new Map(branchRows('root').map(r => [r.key, r]));
+    assert.equal(branchInitialMode(branchRows('root'), rNodes, 'root'), 'tree');
+    const lNodes = new Map(branchRows('left').map(r => [r.key, r]));
+    assert.equal(branchInitialMode(branchRows('left'), lNodes, 'left'), 'path');
+    const solo = branchRows('unrelated');
+    assert.equal(branchInitialMode(solo, new Map(solo.map(r => [r.key, r])), 'unrelated'), 'path');
   `);
   run(`
     // A paginated/search list may contain none of the family's ancestors.
@@ -287,6 +293,8 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
   })()`);
   vm.runInContext(section('function renderCard(', 'function renderMsg('), context);
   run(`
+    assert.equal(cardPlainPreview('## Title\\n**Bold** and \`code\` with [link](https://example.com)'), 'Title Bold and code with link');
+    assert.equal(cardPlainPreview('\`\`\`js\\nconst x = 1;\\n\`\`\`'), 'const x = 1;');
     const ICONS = {}, renderMsg = () => '', cardProjectLabel = () => '',
           escapeHtml = String, activityISO = () => '', relTime = () => '';
     const child = {id:'child-card', display_title:'Example branch', scope:'recent',
