@@ -224,6 +224,26 @@ class CompressedCodexSessionTests(unittest.TestCase):
         self.assertEqual(digest(compressed), original)
         self.assertEqual(sorted(p.name for p in self.day.iterdir()), listing)
 
+    def test_long_matching_lines_are_read_in_one_pass(self):
+        sid = "fedcfedc-4444-4444-8444-fedcfedcfedc"
+        filler = "x" * (server.SEARCH_LONG_LINE_BYTES + 100)
+        path = write_rollout(self.day / f"rollout-2026-01-02T03-00-00-{sid}.jsonl", sid, [
+            codex_message("user", "first long note " + filler + " gramophone"),
+            {"type": "response_item", "payload": {"type": "function_call_output",
+                                                  "output": "gramophone " + filler}},
+            codex_message("assistant", "second long note gramophone " + filler),
+        ], "2026-01-02T03:00:00Z")
+        compressed = compress_in_place(path)
+        with mock.patch.object(server, "_codex_long_line", side_effect=AssertionError), \
+                mock.patch.object(server, "_codex_long_lines",
+                                  wraps=server._codex_long_lines) as batched:
+            hits = cli.search_sessions("gramophone", source="codex")
+        self.assertIn(sid, [h["id"] for h in hits])
+        # All three long matching lines of the compressed file came from one read.
+        calls = [c for c in batched.call_args_list if c.args[0] == str(compressed)]
+        self.assertEqual(len(calls), 1, batched.call_args_list)
+        self.assertEqual(len(calls[0].args[1]), 3)
+
     def test_a_compressed_page_still_continues_into_the_plain_one(self):
         first = write_rollout(self.day / f"rollout-2026-01-02T01-00-00-{PAGED}.jsonl", PAGED,
                               [codex_message("user", "Inherited goal: build the orchard index"),

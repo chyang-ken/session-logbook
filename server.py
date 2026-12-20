@@ -3421,6 +3421,34 @@ def _codex_long_line(path, offset):
     return line[:-1] if line.endswith(b"\n") else line
 
 
+def _codex_long_lines(path, offsets):
+    """{offset: line} for each offset _codex_long_line would return a line for.
+
+    Reads the content forward once, so a compressed file is decompressed once however many
+    of its long lines matched. Offsets must be line starts, as ripgrep reports them.
+    """
+    found = {}
+    if not offsets:
+        return found
+    try:
+        with transcript_io.open_stream(path) as f:
+            position = 0
+            for offset in sorted(set(offsets)):
+                while position < offset:
+                    chunk = f.read(min(offset - position, 1 << 20))
+                    if not chunk:
+                        return found
+                    position += len(chunk)
+                line = f.readline()
+                position += len(line)
+                if not line or search_text.codex_ruled_out(line[:512]):
+                    continue
+                found[offset] = line[:-1] if line.endswith(b"\n") else line
+    except OSError:
+        pass
+    return found
+
+
 def _search_by_matching_lines(terms, entries, chains, read=None):
     """Search entries using only lines that contain a term; return {path: read's result}.
 
@@ -3489,11 +3517,20 @@ def _search_by_matching_lines(terms, entries, chains, read=None):
                     sizes[path] = transcript_io.content_size(path)
                 except OSError:
                     sizes[path] = 0
-            for _, number, offset, raw in same_file():
-                if raw is None:
+            rows = same_file()
+            if transcript_io.is_compressed(path):
+                # Fetch every long line of a compressed file in one decompressing pass:
+                # one read per line decompressed the whole file again for each, which for
+                # a large archive was minutes per search.
+                rows = list(rows)
+                long_lines = _codex_long_lines(path, [r[2] for r in rows if r[3] is None])
+                rows = [(r[0], r[1], r[2], long_lines.get(r[2]) if r[3] is None else r[3])
+                        for r in rows]
+            for _, number, offset, raw in rows:
+                if raw is None and not transcript_io.is_compressed(path):
                     raw = _codex_long_line(path, offset)
-                    if raw is None:
-                        continue
+                if raw is None:
+                    continue
                 # A final line without a newline is still being written; the history
                 # reader skips it, so search does too.
                 if offset + len(raw) + 1 > sizes[path]:
