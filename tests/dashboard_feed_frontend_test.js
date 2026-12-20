@@ -24,7 +24,7 @@ const run = expr => vm.runInContext(expr, context);
 const page = (ids, revision, fields={}) => ({cards: ids.map(id => ({id})), revision, next: 'cursor',
   removed: [], total: 100, source_total: 105, hidden_suspected: 5, ...fields});
 const ids = () => Array.from(state.items, card => card.id);
-const group = key => ({dataset: {groupKey: key},
+const sectionList = scope => ({dataset: {scope},
   getBoundingClientRect: () => ({top: 40, bottom: 200, height: 160}),
   closest: () => ({getBoundingClientRect: () => ({top: 12, bottom: 800})})});
 
@@ -103,50 +103,40 @@ const group = key => ({dataset: {groupKey: key},
   assert.deepEqual(ids(), ['pi']);
   assert.equal(calls.at(-1).get('source'), 'pi');
 
-  // Project mode gets only the directory. Only the open, visible project's window
-  // gets polled. A title change in that group still arrives with an unchanged directory.
-  state.viewMode='projects';
-  const project = run('currentFeed()');
-  const groups=[{scope:'recent',key:'A',count:8},{scope:'archived',key:'B',count:9}];
-  queue.push(page([], 'g1', {next:null,groups}));
-  await context.syncDashboard(project);
-  assert.equal(calls.at(-1).get('limit'), '0');
-  const a = context.groupWindow(project,'recent','A'), b = context.groupWindow(project,'archived','B');
-  queue.push(page(['a'], 'a1'),page(['b'], 'b1'));
-  await context.requestFeedCards(project,a);
-  await context.requestFeedCards(project,b);
-  const at = calls.length;
-  openGroups=[group('recent:A')];
-  queue.push(page([], 'g2', {next:null}),page([], 'a2'));
-  assert.equal(await context.syncDashboard(project), false);
-  assert.deepEqual(calls.slice(at).map(c=>c.get('project')), [null,'A']);
-  queue.push(page([], 'g3', {next:null}),page(['a'], 'a3'));
-  assert.equal(await context.syncDashboard(project), true);
-  openGroups=[group('archived:B')];
-  queue.push(page([], 'g4', {next:null}),page(['b-later'], 'b2'));
-  await context.syncDashboard(project);
-  assert.equal(calls.at(-1).get('since'), 'b1', 'reopening catches up the closed window');
-
-  // The status view reads the same directory, one group per section keyed "", and pages a
-  // whole section through one [scope, ''] window; an open section is polled like a group.
+  // The status view gets only the directory: one group per section, keyed "". Each section
+  // pages through its own window, keyed by scope. Only an open, visible section's window is
+  // polled, so a title change there still arrives while the directory is unchanged.
   state.viewMode='status';
   const status = run('currentFeed()');
-  assert.notEqual(status, project, 'the status view keeps its own windows');
-  queue.push(page([], 's1', {next:null,groups:[{scope:'recent',key:'',count:3},{scope:'archived',key:'',count:2}]}));
+  const groups=[{scope:'recent',key:'',count:8},{scope:'archived',key:'',count:9}];
+  queue.push(page([], 'g1', {next:null,groups}));
   await context.syncDashboard(status);
   assert.equal(calls.at(-1).get('view'), 'status');
   assert.equal(calls.at(-1).get('limit'), '0');
-  const section = context.groupWindow(status,'recent','');
-  queue.push(page(['r1','r2'], 'r1'));
-  await context.requestFeedCards(status, section);
+  const recent = context.groupWindow(status,'recent'), archived = context.groupWindow(status,'archived');
+  queue.push(page(['a'], 'a1'),page(['b'], 'b1'));
+  await context.requestFeedCards(status,recent);
   assert.equal(calls.at(-1).get('scope'), 'recent');
-  assert.equal(calls.at(-1).get('project'), '');
-  assert.deepEqual(ids(), ['r1','r2']);
-  openGroups=[group('recent:')];
-  queue.push(page([], 's2', {next:null}),page(['r0'], 'r2'));
+  assert.equal(calls.at(-1).get('project'), null, 'no project filter is ever sent');
+  await context.requestFeedCards(status,archived);
+  assert.deepEqual(ids(), ['a','b']);
+  const at = calls.length;
+  openGroups=[sectionList('recent')];
+  queue.push(page([], 'g2', {next:null}),page([], 'a2'));
+  assert.equal(await context.syncDashboard(status), false);
+  assert.deepEqual(calls.slice(at).map(c=>c.get('scope')), [null,'recent']);
+  queue.push(page([], 'g3', {next:null}),page(['a'], 'a3'));
   assert.equal(await context.syncDashboard(status), true);
-  assert.equal(calls.at(-1).get('since'), 'r1');
-  assert.ok(status.windows.has(JSON.stringify(['recent',''])), 'the directory keeps the section window');
+  openGroups=[sectionList('archived')];
+  queue.push(page([], 'g4', {next:null}),page(['b-later'], 'b2'));
+  await context.syncDashboard(status);
+  assert.equal(calls.at(-1).get('since'), 'b1', 'reopening catches up the closed window');
+  assert.ok(status.windows.has('recent') && status.windows.has('archived'),
+            'the directory keeps a window for every section it lists');
+  queue.push(page([], 'g5', {next:null,groups:[{scope:'recent',key:'',count:8}]}));
+  openGroups=[];
+  await context.syncDashboard(status);
+  assert.ok(!status.windows.has('archived'), 'a section the directory dropped loses its window');
   assert.equal(queue.length, 0);
   console.log('dashboard feed frontend: all assertions passed');
 })().catch(e => {console.error(e);process.exitCode=1;});

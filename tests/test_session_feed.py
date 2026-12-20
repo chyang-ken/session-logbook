@@ -57,7 +57,7 @@ class FeedTests(unittest.TestCase):
         self.assertEqual((same["cards"], same["removed"], same["revision"]), ([], [], delta["revision"]))
         self.assertNotIn("groups", same)
 
-    def test_directory_counts_archives_confirmation_and_group_actions(self):
+    def test_directory_counts_archives_confirmation_and_section_members(self):
         self.cards = [
             card("current", conversation_id="conv"), card("old-record", conversation_current_id="current"),
             card("archive", archived=True), card("star", starred=True),
@@ -67,25 +67,18 @@ class FeedTests(unittest.TestCase):
             card("pi", source="pi")]
         timeline = self.page(source="codex", hide_suspected=1)
         self.assertEqual((timeline["total"], timeline["hidden_suspected"], timeline["source_total"]), (5, 1, 7))
-        args = dict(view="project", source="codex", hide_suspected=1)
+        args = dict(view="status", source="codex", hide_suspected=1)
         directory = self.page(limit=0, **args)
         self.assertEqual(directory["cards"], [])
-        groups = {(g["scope"], g["key"]): g for g in directory["groups"]}
-        self.assertEqual(groups["recent", "one"]["count"], 3)
-        self.assertEqual(groups["recent", "one"]["current_path"], "/home/alice/one")
-        self.assertEqual(groups["dusty", "two"]["recentCount"], 0)
-        self.assertEqual(groups["archived", "one"]["count"], 1)
-        members = self.page(scope="recent", project="one", identities=1, **args)
+        self.assertEqual({g["scope"]: g["count"] for g in directory["groups"]},
+                         {"recent": 3, "starred": 1, "dusty": 1, "archived": 1})
+        members = self.page(scope="recent", identities=1, **args)
         self.assertEqual(members["cards"], [])
         self.assertEqual(ids(members["identities"]), ["current", "human", "worker"])
         self.assertEqual(members["identities"][0]["conversation_id"], "conv")
         self.assertEqual(self.page(recent_days="all", scope="dusty", **args)["total"], 0)
-        for path, key in ((None, "No workspace"), ("/home/alice", "~"), ("/", "(root)"),
-                          ("/a/b/c", "b/c"), ("/Users/alice/a/b/.worktrees/branch/sub", "a/b"),
-                          ("/Users/alice/a/b/.claude/worktrees/branch/sub", "a/b")):
-            self.assertEqual(session_feed.project_key(path), key)
 
-    def test_status_view_is_the_project_view_without_projects(self):
+    def test_status_view_lists_each_section_newest_first(self):
         self.cards = [
             card("a", 1), card("b", 2, project_path="/home/alice/two"), card("c", 3, project_path=None),
             card("star", 4, starred=True, project_path="/home/alice/two"),
@@ -95,34 +88,42 @@ class FeedTests(unittest.TestCase):
         args = dict(hide_suspected=1)
         directory = self.page(view="status", limit=0, **args)
         self.assertEqual(directory["cards"], [])
-        self.assertEqual({(g["scope"], g["key"]): g["count"] for g in directory["groups"]},
-                         {("recent", ""): 3, ("starred", ""): 1, ("dusty", ""): 2, ("archived", ""): 2})
-        self.assertEqual(directory["groups"][0]["paths"], [])
-        project = self.page(view="project", limit=0, **args)
-        for scope in ("recent", "starred", "dusty", "archived"):
-            # One section holds exactly what that section's project groups hold, in one list.
-            self.assertEqual(sum(g["count"] for g in project["groups"] if g["scope"] == scope),
-                             next(g["count"] for g in directory["groups"] if g["scope"] == scope))
+        # One group per section, keyed "", carrying only what the page reads.
+        self.assertEqual(sorted(directory["groups"], key=lambda g: g["scope"]), [
+            dict(scope="archived", key="", count=2), dict(scope="dusty", key="", count=2),
+            dict(scope="recent", key="", count=3), dict(scope="starred", key="", count=1)])
+        expected = dict(recent=["a", "b", "c"], starred=["star"], dusty=["old", "old-two"],
+                        archived=["archive", "archive-star"])
+        for scope, members in expected.items():
             flat = self.page(view="status", scope=scope, identities=1, **args)["identities"]
-            grouped = self.page(view="project", scope=scope, identities=1, **args)["identities"]
-            self.assertEqual(ids(flat), ids(grouped))
+            self.assertEqual(ids(flat), members)
             self.assertTrue(all(row["scope"] == scope for row in flat))
+        # The timeline keeps everything but the archive; the status view keeps the archive too.
+        self.assertEqual(self.page(**args)["total"], 6)
+        self.assertEqual(self.page(view="status", **args)["total"], 8)
         recent = self.page(view="status", scope="recent", limit=2, **args)
         self.assertEqual(ids(recent["cards"]), ["a", "b"])
         self.assertEqual(ids(self.page(view="status", scope="recent", limit=2, cursor=recent["next"],
                                        **args)["cards"]), ["c"])
-        with self.assertRaises(ValueError):
-            self.page(view="status", project="one")
+
+    def test_removed_project_view_is_refused(self):
+        for invalid in (dict(view="project"), dict(view="project", limit=0),
+                        dict(view="status", project="one"), dict(project="one")):
+            with self.assertRaises(ValueError):
+                self.page(**invalid)
 
     def test_time_boundaries_without_source_changes(self):
         self.cards = [card("edge", 86400-1), card("always-starred", 0, starred=True)]
-        args = dict(view="project", recent_days=1, limit=1)
+        args = dict(view="status", recent_days=1, limit=1)
         directory = self.page(**args)
+        self.assertEqual({g["scope"]: g["count"] for g in directory["groups"]},
+                         {"recent": 1, "starred": 1})
         self.clock.return_value += 2
         delta = self.page(since=directory["revision"], loaded=2, **args)
         self.assertEqual(ids(delta["cards"]), ["edge"])
         self.assertEqual(delta["cards"][0]["scope"], "dusty")
-        self.assertEqual(delta["groups"][-1]["recentCount"], 0)
+        self.assertEqual({g["scope"]: g["count"] for g in delta["groups"]},
+                         {"dusty": 1, "starred": 1})
         second = self.page(cursor=directory["next"], **args)
         self.assertEqual(second["cards"][0]["scope"], "recent")
 

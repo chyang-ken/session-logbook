@@ -69,7 +69,7 @@ fork 不会被当作 sub-agent。暂不自动发现扩展专用的子任务目�
 - **完整对话视图** —— 点卡片展开，user/assistant/tool/skill 四色区分；可弹出全屏阅读（`/?session=<id>`）。
 - **对话导航** —— 用 `↑ N/M ↓ go to: __` 跳转 user 轮次，点 `latest` 直达最新消息，或用键盘 `j`/`k` 前后移动。
 - **卡片预览** —— 首则 user 开场 + 最近 user/assistant 轮次。
-- **可选的四区专案视图** —— Starred / Recent / Dusty / Archived，按专案分组。
+- **可选的状态视图** —— Starred / Recent / Dusty / Archived，每区一列按时间倒序；每张卡片标明所属项目（如 `my-app · web/src`，worktree 归到所属仓库）。
 - **时间衰减** —— N 天没动自动进 🕸 Dusty（UI 切 7/14/21 天）。
 - **Star / Archive / Note** —— 轻量整理，持久化到 `~/.session-logbook/state.json`。
 - **Files 面板** —— 浏览专案最近改动文件，或按文件名模糊查找（`fd` 驱动）。

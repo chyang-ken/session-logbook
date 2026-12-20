@@ -68,7 +68,7 @@ DATA (read-only)
     └─► server.py: scan_sessions()       [incremental, by mtime]
         └─► _cache {jsonl_path: meta}
             └─► session cards (metadata + state + conversation identity)
-                ├─► GET /api/session-feed       [timeline or project pages, then changes]
+                ├─► GET /api/session-feed       [timeline or status pages, then changes]
                 ├─► GET /api/search             [matching cards on request]
                 └─► GET /api/sessions           [complete record list for existing clients]
                     Browser: setItems() indexes the cards loaded for the current view.
@@ -81,9 +81,11 @@ STATE (writable)
 
 UI (browser-only)
   localStorage:
-    'session-logbook-ui' = { q, sectionOpen/Closed, groupOpen/Closed,
+    'session-logbook-ui' = { q, sectionOpen/Closed,
                   cardCollapsed, cardExpanded, recentDays, colLeftPct,
                   hideOneshot, sourceFilter, viewMode }
+    viewMode is 'timeline' or 'status'. A saved 'projects' (the removed project view) opens
+    the timeline, and the groupOpen/groupClosed keys older builds wrote are ignored.
     cardCollapsed / cardExpanded hold CONVERSATION ids (`cardKey()`), so a collapse
     choice survives a rewind minting a new record id. Entries an older build wrote are
     record ids; they are still read as a fallback and replaced on the next write, and
@@ -168,7 +170,7 @@ resolved once, in `antigravity.py`, so no surface can show a branch the conversa
 
 | Endpoint | In | Out |
 |---|---|---|
-| `GET /api/session-feed` | `view=timeline`, `status` or `project`, source/scope/project filters, `recent_days`, `hide_suspected`, `limit`; continue with `cursor` or refresh with `since` + `loaded` | Current conversation cards, filtered counts, opaque `revision` and `next`. Refresh returns changed cards and `removed` IDs for the loaded window. On `reset`, replace the window. The project and status directories accept `limit=0` for group summaries; `status` is `project` without the project level (one group per scope, key `""`; `project` is rejected). |
+| `GET /api/session-feed` | `view=timeline` or `status`, source/scope filters, `recent_days`, `hide_suspected`, `limit`; continue with `cursor` or refresh with `since` + `loaded` | Current conversation cards, filtered counts, opaque `revision` and `next`. Refresh returns changed cards and `removed` IDs for the loaded window. On `reset`, replace the window. The status directory accepts `limit=0` for section counts (`groups`: one `{scope, key: "", count}` per section) and `scope=<section>` pages one section. `view=project` and a `project` filter are refused (the project view was removed; see `docs/decisions/2026-12-20-remove-project-view.md`). |
 | `GET /api/sessions/:id/branches` | Record or conversation ID | `{current, cards}` for the selected fork family, available even if its other sessions are outside the current list page. |
 | `GET /api/sessions` | — | `[{id, project_path, jsonl_path, mtime, mtime_iso, size, recent_msgs, last_stop_reason, user_turn_count, custom_title, title_override, title_override_source_id, display_title, human_confirmed, scope, archived, archived_at, starred, starred_at, note, older_notes, conversation_id, conversation_current_id, conversation_records, forked_from_record_id?, forked_from_conversation_id?, spawned_from_conversation_id?}]`; the conversation-level state view lands on the current record only (see §2.6) |
 | `GET /api/session-choices?source=claude` | optional source | Recent primary and single-turn candidates (up to 100 each); shared relationship and selection hints, title and recent user preview. Superseded records are not offered. No authorization changes. |
@@ -224,7 +226,7 @@ endpoint returns the latest user preview, first post-fork preview, and last veri
 
 | URL | Mode | Notes |
 |---|---|---|
-| `/` | dashboard | cross-project timeline by default; optional status view (the project view's four sections, ungrouped) and project view; **one entry per conversation** — superseded records are reachable from the entry's record list, not drawn as peers |
+| `/` | dashboard | cross-project timeline by default; optional status view (Recent / Starred / Dusty / Archived, one newest-first list each); **one entry per conversation** — superseded records are reachable from the entry's record list, not drawn as peers |
 | `/?q=<text>` | dashboard | Restore the URL query into the usual paged search. Empty text focuses the field. The `open-search` CLI command opens this route with the system clipboard. |
 | `/?session=<record id>` | standalone | that exact record, always. When it is no longer the conversation's current record the page says so and links the current one; it never redirects. Follows a running session in place (`startConvLive` polls `/conversation?fingerprint=…`, redraws only on change, keeps scroll / open state), and when the current record changes while the page is open it announces the move and offers the new record (`noticeConversationMoved`) |
 | `/?session=<conversation id>` | standalone | the conversation's **current** record, so the link stays good across a later rewind. A Claude conversation saved as several files opens as one stream at its latest message; scrolling up (or the file timeline beside it) loads the earlier files one request each, and `&part=N` opens it positioned at file N. An earlier record opened by its own id (`/?session=<record id>`) still shows exactly that record, with the way into the whole stream. Links the UI generates use this form only when the entry really has several records (`shareId()`); a single-record session keeps its record id exactly as before |
@@ -339,7 +341,7 @@ launcher gets its own `backups/` next to its temp state file rather than no back
 | `scripts/search_bench.py` / `search_bench_queries.json` / `search_bench_browser.js` | the search performance benchmark: fixed queries; `compare` (baseline vs candidate on a copied state), `live` (the running service, after each deploy), the browser probe (typing to first card, reader find), `report` (the kept history in the main checkout's `_private/search-bench/`). See §9 |
 | `skills/session-logbook/` | the single Agent-facing Skill; thin routing layer over `session_logbook_cli.py` |
 | `index.html` `<style>` | all CSS (custom props in `:root`) |
-| `index.html` `stripWorktree` / `projectKey` | path normalization + grouping keys |
+| `index.html` `stripWorktree` / `projectKey` / `cardProjectLabel` | path normalization; `projectKey` gathers a folder's sibling checkouts into the Files dialog's tabs; `cardProjectLabel` is the project name a card shows (display only, tested by `tests/card_project_label_test.js`) |
 | `index.html` `computeScope` | frontend scope override |
 | `index.html` `setItems` / `findItem` / `currentItemFor` | the **only** id resolver: `setItems` is the one place `state.items` is replaced and it rebuilds the record and conversation indexes; `findItem` answers for either kind of id with the record always tried first; `currentItemFor` gives the entry a write applies to. Never reintroduce a linear `state.items.find(x => x.id === …)` — there were twelve, each free to drift |
 | `index.html` `conversationItems` / `shareId` / `cardKey` | entries the list draws; the id a generated link uses; the localStorage collapse key |

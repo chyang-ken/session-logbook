@@ -331,7 +331,7 @@
     display: inline-flex; align-items: center; justify-content: center;
   }
   .source-filter-caret svg, .chip-caret svg, .conv-export-caret svg,
-  .section-caret svg, .caret svg, .conv-tool-caret svg { width: 12px; height: 12px; display: block; }
+  .section-caret svg, .conv-tool-caret svg { width: 12px; height: 12px; display: block; }
   .count {
     font-family: var(--font-mono);
     font-size: 11px; font-weight: 500;
@@ -603,86 +603,6 @@
     font-size: 13px; color: var(--text-4);
     padding: 8px 0; font-style: italic;
   }
-
-  /* ---------- Group ---------- */
-  .group { margin-bottom: 20px; }
-
-  .group-header {
-    display: flex; align-items: center; gap: 10px;
-    padding: 6px 0;
-    cursor: pointer; user-select: none;
-    font-family: var(--font-mono);
-    font-size: 12px;
-    color: var(--text-3);
-    transition: color 0.15s;
-  }
-  .group-header:hover { color: var(--text-1); }
-
-  .caret {
-    color: var(--text-4); font-size: 9px;
-    width: 12px; display: inline-flex; align-items: center; justify-content: center;
-    transition: transform 0.15s; flex-shrink: 0;
-  }
-  .group.open .caret { transform: rotate(90deg); color: var(--accent); }
-
-  .group-name {
-    color: var(--text-1); font-weight: 600; font-size: 14px;
-    flex: 0 1 auto; min-width: 0;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  /* "No workspace" group: de-emphasized + italic, separating its hierarchy from real project names (no new color introduced, reusing the gray scale) */
-  .group-name-nows { color: var(--text-3); font-weight: 500; font-style: italic; }
-  .group-header:hover .group-name-nows { color: var(--text-2); }
-  .group-count { color: var(--text-4); font-size: 11px; flex-shrink: 0; }
-  .group-count::before { content: '· '; opacity: 0.5; }
-  .group-paths {
-    color: var(--text-4); font-size: 10px; cursor: help;
-    flex: 0 1 auto; min-width: 0;
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .group-dots { color: var(--gold); font-size: 7px; letter-spacing: 2px; flex-shrink: 0; }
-  /* group-time and the archive button share the same container, stacked to swap with each other */
-  .group-end {
-    margin-left: auto; display: grid; align-items: center; flex-shrink: 0;
-  }
-  .group-time, .group-actions {
-    grid-area: 1 / 1; /* same cell, overlaid */
-    transition: opacity 0.15s;
-  }
-  .group-time {
-    color: var(--text-4);
-    font-size: 11px; font-variant-numeric: tabular-nums;
-    text-align: right;
-  }
-  .group-actions {
-    display: flex; gap: 6px; justify-content: flex-end;
-    opacity: 0; pointer-events: none;
-  }
-  /* group header actions: plain-text link style, no outer frame
-     font size same as group-header (12px mono) — system rule: inline buttons match the container's font size
-     hover switches color by action semantics: files→accent, archive→rust (see docs/design-system.md §2) */
-  .group-archive-btn, .group-files-btn {
-    font-family: var(--font-mono);
-    font-size: 12px; padding: 3px 6px;
-    background: none; border: none;
-    color: var(--text-4); cursor: pointer;
-    transition: color 0.15s;
-    white-space: nowrap;
-    display: inline-flex; align-items: center; gap: 5px;
-  }
-  .group-archive-btn svg, .group-files-btn svg {
-    width: 12px; height: 12px; display: block; flex-shrink: 0;
-  }
-  .group-header:hover .group-time { opacity: 0; pointer-events: none; }
-  .group-header:hover .group-actions { opacity: 1; pointer-events: auto; }
-  .group-archive-btn:hover { color: var(--rust); }
-  .group-files-btn:hover { color: var(--accent); }
-
-  .group-body {
-    display: none;
-    padding: 8px 0 0 0;
-  }
-  .group.open .group-body { display: block; }
 
   /* ---------- Custom-drawn tooltip ----------
      The browser's native title has a forced ~500ms delay and can't appear instantly. Switched to data-tooltip + ::after
@@ -1319,7 +1239,6 @@
      so text sinks into the title attr as a tooltip. padding also tightens to 8/10; the separator is still drawn by .btn+.btn::before.
      The .btn in the conversation-view header is unaffected (it isn't under the .card-actions selector). */
   .card-actions .btn { padding: 8px 10px; }
-  .btn.btn-files-inline:hover { color: var(--accent); }
   .card-sid-wrap {
     display: inline-flex; align-items: center; gap: 4px;
     flex: 0 1 auto; min-width: 0; overflow: hidden;
@@ -2551,7 +2470,6 @@
   <div class="view-toggle" id="view-toggle" aria-label="Session view">
     <button type="button" data-view="timeline">Timeline</button>
     <button type="button" data-view="status" title="Recent, Starred, Dusty and Archived, without project groups">Status</button>
-    <button type="button" data-view="projects">Projects</button>
   </div>
   <label class="oneshot-toggle" title="Single-turn sessions are treated as suspected automated runs until you confirm otherwise">
     <input type="checkbox" id="hide-oneshot">
@@ -2598,8 +2516,6 @@ function saveUIState() {
     localStorage.setItem(LS_KEY, JSON.stringify({
       sectionOpen: [...state.sectionOpen],
       sectionClosed: [...state.sectionClosed],
-      groupOpen: [...state.groupOpen],
-      groupClosed: [...state.groupClosed],
       cardCollapsed: [...state.cardCollapsed],
       cardExpanded: [...state.cardExpanded],
       q: state.q,
@@ -2636,9 +2552,9 @@ const RECENT_DAYS_OPTIONS = [7, 14, 21, 'all'];
 const recentDaysChipLabel = d => d === 'all' ? 'All time' : `Last ${d} days`;
 const recentDaysOptionLabel = d => d === 'all' ? 'All time' : `${d} days`;
 const SOURCE_FILTER_VALUES = ['all', 'claude', 'codex', 'antigravity', 'kimi', 'devin', 'pi'];
-// 'status' is the project layout without the project level: the same four sections, one flat
-// list in each.
-const VIEW_MODES = ['timeline', 'status', 'projects'];
+// 'status' splits the same sessions into four sections (Recent, Starred, Dusty, Archived),
+// one newest-first list in each. A saved 'projects' (a removed view) opens the timeline.
+const VIEW_MODES = ['timeline', 'status'];
 
 const state = {
   q: _saved?.q || '',
@@ -2652,8 +2568,6 @@ const state = {
     ? new Set(_saved.sectionOpen)
     : new Set(Object.entries(SECTION_DEFAULT_OPEN).filter(([, v]) => v).map(([k]) => k)),
   sectionClosed: _saved ? new Set(_saved.sectionClosed) : new Set(),
-  groupOpen: _saved ? new Set(_saved.groupOpen) : new Set(),
-  groupClosed: _saved ? new Set(_saved.groupClosed) : new Set(),
   // Card collapse overrides (per-section compromise): cardCollapsed=force collapsed, cardExpanded=force expanded; the default is decided by scope.
   // Old data only had cardCollapsed; backward compatible (still treated as "force collapsed"). Persisted by id across refreshes.
   cardCollapsed: _saved ? new Set(_saved.cardCollapsed || []) : new Set(),
@@ -3321,15 +3235,16 @@ function stripWorktree(p) {
     .replace(/\/\.claude\/worktrees\/.+$/, '');
 }
 
-// Convert a worktree-stripped path into a two-level display key:
+// The key the Files dialog uses to gather a folder's sibling checkouts (the main repo and its
+// worktrees) into tabs: the worktree-stripped path, reduced to two levels.
 // - /Users/alice                           → ~
-// - /Users/alice/side-project           → side-project
-// - /Users/alice/webapp/teamBrain           → webapp/teamBrain
+// - /Users/alice/side-project              → side-project
+// - /Users/alice/webapp/teamBrain          → webapp/teamBrain
 // - /Users/alice/a/b/c                     → b/c   (take only the last two levels)
-// - /other/path                               → path  (non-home paths also get at most two levels)
-// "No workspace" group name: the session is not bound to any project (e.g. Antigravity pure web research/chat — Antigravity
-// itself records "user does not have any active workspace" in its .db). A state common across tools,
-// distinct from "parse failed/unknown" — here it's "genuinely none". renderGroup adds styling based on this name for visual distinction.
+// - /other/path                            → path  (non-home paths also get at most two levels)
+// "No workspace": the session is not bound to any folder (e.g. Antigravity pure web research/chat —
+// Antigravity itself records "user does not have any active workspace" in its .db). A state common
+// across tools, distinct from "parse failed/unknown" — here it's "genuinely none".
 const NO_WORKSPACE_KEY = 'No workspace';
 
 function projectKey(p) {
@@ -3350,6 +3265,32 @@ function projectKey(p) {
   if (parts.length === 0) return '(root)';
   if (parts.length === 1) return parts[0];
   return parts.slice(-2).join('/');
+}
+
+// The project name a card shows, written for people: the folder under home that holds the
+// work, then the last two folders below it ("my-app · packages/web"). A worktree folds into
+// the checkout it belongs to and a temporary folder says so; the card's tooltip keeps the
+// full path. Display only — projectKey above still decides which folders share a Files dialog.
+// - /Users/alice/my-app                                → my-app
+// - /Users/alice/my-app/packages/web/src               → my-app · web/src
+// - /Users/alice/my-app/.claude/worktrees/fix-login    → my-app
+// - /Users/alice/.gemini/antigravity/worktrees/my-app/feature → my-app
+// - /private/tmp/scratch-1                             → Temporary · scratch-1
+const TEMP_ROOT_RE = /^\/(?:private\/)?(?:tmp|var\/folders)(?:\/|$)/;
+function cardProjectLabel(p) {
+  if (!p) return NO_WORKSPACE_KEY;
+  // Antigravity keeps its worktrees under its own folder, named after the repository.
+  const clean = stripWorktree(p).replace(/\/\.gemini\/antigravity\/worktrees\/([^/]+)\/.+$/, '/$1');
+  if (TEMP_ROOT_RE.test(clean)) {
+    const last = clean.split('/').filter(Boolean).pop();
+    return ['tmp', 'T'].includes(last) ? 'Temporary folder' : `Temporary · ${last}`;
+  }
+  const home = clean.match(/^\/(?:Users|home)\/[^/]+(?:\/(.*))?$/);
+  const parts = (home ? home[1] || '' : clean).split('/').filter(Boolean);
+  if (!parts.length) return home ? 'Home folder' : '(root)';
+  if (!home) return parts.slice(-2).join('/');
+  const rest = parts.slice(1);
+  return rest.length ? `${parts[0]} · ${rest.slice(-2).join('/')}` : parts[0];
 }
 
 let _toastTimer = null;
@@ -3487,33 +3428,6 @@ function highlightTerms(escapedText, query) {
   return result;
 }
 
-function groupItems(items) {
-  const now = Date.now() / 1000;
-  const dayAgo = now - 86400;
-  const groups = new Map();
-  for (const m of items) {
-    const key = projectKey(m.project_path);
-    if (!groups.has(key)) {
-      groups.set(key, {
-        key, paths: new Set(), items: [],
-        mostRecent: 0, recentCount: 0,
-      });
-    }
-    const g = groups.get(key);
-    g.paths.add(m.project_path || NO_WORKSPACE_KEY);
-    g.items.push(m);
-    if (activityTime(m) > g.mostRecent) g.mostRecent = activityTime(m);
-    if (activityTime(m) >= dayAgo) g.recentCount += 1;
-  }
-  return [...groups.values()].sort((a, b) => b.mostRecent - a.mostRecent);
-}
-
-function shouldAutoExpand(scope, g) {
-  if (scope === 'starred') return true;       // Starred: expand all
-  if (scope === 'recent' && g.recentCount > 0) return true;  // Within Recent, expand those active in the last 24h
-  return false;                                // Dusty / Archived both default to collapsed
-}
-
 // ---------- Card collapse: per-section default + dual-Set override (the minimalist "per-section compromise") ----------
 // Recent (the main working surface) defaults to expanded; the other sections (Starred/Dusty/Archived) default to collapsed — the scanning surface returns to "many at a glance".
 // The user's explicit choices are recorded as overrides via two Sets: cardCollapsed=force collapsed, cardExpanded=force expanded.
@@ -3539,13 +3453,6 @@ function setCardCollapsed(m, collapsed) {
   if (collapsed !== cardDefaultCollapsed(m.scope)) {
     (collapsed ? state.cardCollapsed : state.cardExpanded).add(key);
   }
-}
-
-function renderDots(count) {
-  if (!count) return '';
-  const n = Math.min(count, 3);
-  const dots = '●'.repeat(n);
-  return `<span class="group-dots" title="${count} session(s) in last 24h">${dots}</span>`;
 }
 
 function bucketByScope(items) {
@@ -3607,7 +3514,7 @@ let feedObserver = null;
 
 function feedFilters() {
   return new URLSearchParams({
-    view: state.viewMode === 'projects' ? 'project' : state.viewMode === 'status' ? 'status' : 'timeline',
+    view: state.viewMode === 'status' ? 'status' : 'timeline',
     source: state.sourceFilter, hide_suspected: state.hideOneshot ? '1' : '0',
     recent_days: String(state.recentDays),
   });
@@ -3626,10 +3533,10 @@ function currentFeed() {
   return dashboardFeed;
 }
 
-function groupWindow(feed, scope, project) {
-  const key = JSON.stringify([scope, project]);
-  if (!feed.windows.has(key)) feed.windows.set(key, {...feedWindow(), scope, project});
-  return feed.windows.get(key);
+// The status view pages each section through its own window, keyed by the section's scope.
+function groupWindow(feed, scope) {
+  if (!feed.windows.has(scope)) feed.windows.set(scope, {...feedWindow(), scope});
+  return feed.windows.get(scope);
 }
 
 function showFeed(feed) {
@@ -3670,7 +3577,7 @@ async function fetchFeedWindow(feed, win, more, force) {
   // arrive through one window per group.
   const directory = win === feed.root && params.get('view') !== 'timeline';
   params.set('limit', directory ? '0' : String(FEED_PAGE_SIZE));
-  if (win.scope) { params.set('scope', win.scope); params.set('project', win.project); }
+  if (win.scope) params.set('scope', win.scope);
   if (force) params.set('refresh', '1');
   if (more) params.set('cursor', win.next);
   else if (win.revision) {
@@ -3698,7 +3605,7 @@ async function fetchFeedWindow(feed, win, more, force) {
     if (Array.isArray(page.groups) && JSON.stringify(feed.groups) !== JSON.stringify(page.groups)) {
       changed = true;
       feed.groups = page.groups;
-      const keys = new Set(feed.groups.map(g => JSON.stringify([g.scope, g.key])));
+      const keys = new Set(feed.groups.map(g => g.scope));
       for (const key of feed.windows.keys()) if (!keys.has(key)) feed.windows.delete(key);
     }
   }
@@ -3708,14 +3615,13 @@ async function fetchFeedWindow(feed, win, more, force) {
 function visibleGroupWindows(feed) {
   if (state.q || state.viewMode === 'timeline') return [];
   const visible = [];
-  // A project group, or the status view's whole-section list (group key "<scope>:").
-  for (const el of $list.querySelectorAll('.section.open .group.open, .section.open .scope-list')) {
+  // The status view's whole-section lists.
+  for (const el of $list.querySelectorAll('.section.open .scope-list')) {
     const bounds = el.getBoundingClientRect();
     const column = el.closest('.col').getBoundingClientRect();
     if (!bounds.height || bounds.bottom <= Math.max(0, column.top)
         || bounds.top >= Math.min(window.innerHeight, column.bottom)) continue;
-    const key = el.dataset.groupKey, colon = key.indexOf(':');
-    const win = feed.windows.get(JSON.stringify([key.slice(0, colon), key.slice(colon + 1)]));
+    const win = feed.windows.get(el.dataset.scope);
     if (win?.revision) visible.push(win);
   }
   return visible;
@@ -3743,8 +3649,8 @@ async function requestFeedCards(feed, win) {
 
 function feedFooter(win) {
   if (win.revision && !win.next) return '';
-  const key = encodeURIComponent(JSON.stringify([win.scope || '', win.project || '']));
-  return '<button type="button" class="timeline-more" data-feed-page="' + key + '">'
+  // The timeline's footer pages the root window; a status section's names its scope.
+  return '<button type="button" class="timeline-more" data-feed-page="' + escapeHtml(win.scope || '') + '">'
     + (win.error ? 'Retry loading sessions' : 'Load more sessions') + '</button>';
 }
 
@@ -3755,8 +3661,8 @@ function watchFeedFooters() {
   const buttons = [...$list.querySelectorAll('[data-feed-page]')];
   if (!buttons.length) return;
   const target = el => {
-    const [scope, project] = JSON.parse(decodeURIComponent(el.dataset.feedPage));
-    return scope ? groupWindow(feed, scope, project) : feed.root;
+    const scope = el.dataset.feedPage;
+    return scope ? groupWindow(feed, scope) : feed.root;
   };
   if (typeof IntersectionObserver !== 'undefined') {
     feedObserver = new IntersectionObserver(entries => {
@@ -3931,7 +3837,6 @@ function renderList() {
   if (newRight) newRight.scrollTop = scrollRight;
 
   bindSectionEvents();
-  bindGroupEvents();
   bindCardEvents();
   bindDividerEvents();
   syncCollapseAllBtn();
@@ -4102,16 +4007,8 @@ function renderSection(scope, items, open, searching) {
                : scope === 'archived' ? 'Archived sessions land here'
                : '— nothing —';
     body = `<div class="section-empty">${hint}</div>`;
-  } else if (state.viewMode === 'status') {
-    body = renderScopeList(scope, items, !!directory);
   } else {
-    const groups = directory ? directory.map(group => {
-      const win = groupWindow(dashboardFeed, scope, group.key);
-      return {...group, paths: new Set(group.paths), win,
-              items: [...win.cards.values()].filter(m => computeScope(m) === scope)
-                        .sort((a, b) => activityTime(b) - activityTime(a))};
-    }) : groupItems(items);
-    body = groups.map(g => renderGroup(g, scope, searching)).join('');
+    body = renderScopeList(scope, items, !!directory);
   }
   const countLabel = count === 0
     ? '·'
@@ -4129,14 +4026,13 @@ function renderSection(scope, items, open, searching) {
     </div>`;
 }
 
-// The status view's section body: every card of the section, newest first, with no project
-// level. The feed pages it through one [scope, ''] window, exactly as it pages a project group;
-// while searching it draws the section's matches, as the project groups do.
+// The status view's section body: every card of the section, newest first. The feed pages it
+// through its own window, keyed by scope; while searching it draws the section's matches.
 function renderScopeList(scope, items, paged) {
-  const win = paged ? groupWindow(dashboardFeed, scope, '') : null;
+  const win = paged ? groupWindow(dashboardFeed, scope) : null;
   const cards = (win ? [...win.cards.values()].filter(m => computeScope(m) === scope) : items.slice())
     .sort((a, b) => activityTime(b) - activityTime(a));
-  return `<div class="scope-list" data-group-key="${scope}:">${cards.map(renderCard).join('')}${win ? feedFooter(win) : ''}</div>`;
+  return `<div class="scope-list" data-scope="${scope}">${cards.map(renderCard).join('')}${win ? feedFooter(win) : ''}</div>`;
 }
 
 function bindSectionEvents() {
@@ -4201,146 +4097,6 @@ function bindSectionEvents() {
         } else {
           state.sectionOpen.add(scope);
         }
-      }
-      saveUIState();
-      render();
-      refreshOpenedGroups(isOpen);
-    });
-  });
-}
-
-function renderGroup(g, scope, searching) {
-  const groupKey = `${scope}:${g.key}`;
-  const userExplicitOpen = state.groupOpen.has(groupKey);
-  const userExplicitClosed = state.groupClosed.has(groupKey);
-  const autoExpand = shouldAutoExpand(scope, g);
-  const expanded = searching
-    ? !userExplicitClosed
-    : userExplicitOpen
-      ? true
-      : userExplicitClosed
-        ? false
-        : autoExpand;
-  const recentIso = new Date(g.mostRecent * 1000).toISOString();
-  const pathsTitle = [...g.paths].join('\n');
-  const pathHint = g.paths.size > 1 ? `${g.paths.size} paths` : '';
-  const dots = renderDots(g.recentCount);
-  const cards = expanded ? g.items.map(renderCard).join('') + (g.win ? feedFooter(g.win) : '') : '';
-  // For looking up recently modified files: pass all paths in the group (main repo / each worktree) to the modal, defaulting to the one with the latest mtime.
-  // paths are URI-encoded into the attr — escapeHtml doesn't escape ", which would truncate the JSON array inside the attr.
-  const filesCurrent = g.current_path || g.items[0]?.project_path || '';
-  const filesPaths = sortGroupPaths([...g.paths]);
-  const filesPathsAttr = encodeURIComponent(JSON.stringify(filesPaths));
-  return `
-    <div class="group ${expanded ? 'open' : ''}" data-group-key="${escapeHtml(groupKey)}">
-      <div class="group-header" data-group-toggle>
-        <span class="caret">${ICONS.chevron}</span>
-        <span class="group-name${g.key === NO_WORKSPACE_KEY ? ' group-name-nows' : ''}" title="${escapeHtml(pathsTitle)}">${escapeHtml(g.key)}</span>
-        <span class="group-count">${g.count ?? g.items.length}</span>
-        ${pathHint ? `<span class="group-paths" title="${escapeHtml(pathsTitle)}">${pathHint}</span>` : ''}
-        ${dots}
-        <span class="group-end">
-          <span class="group-time">${relTime(recentIso)}</span>
-          <span class="group-actions">
-            ${filesCurrent ? `<button class="group-files-btn" data-group-files data-paths="${filesPathsAttr}" data-current="${escapeHtml(filesCurrent)}" data-group-name="${escapeHtml(g.key)}" data-tooltip="Recently modified files"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>Files</button>` : ''}
-            ${scope !== 'archived' ? `<button class="group-archive-btn" data-group-archive data-tooltip="Archive all sessions in this group"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><polyline points="10 12 12 14 14 12"/></svg>Archive all</button>` : ''}
-          </span>
-        </span>
-      </div>
-      <div class="group-body">${cards}</div>
-    </div>`;
-}
-
-function bindGroupEvents() {
-  document.querySelectorAll('.group').forEach(el => {
-    const groupKey = el.dataset.groupKey;
-    if (!groupKey) return;
-    const archiveBtn = el.querySelector('[data-group-archive]');
-    if (archiveBtn) {
-      archiveBtn.addEventListener('click', async (e) => {
-        e.stopPropagation();
-        // groupKey format: "${scope}:${projectKey}"
-        const colonIdx = groupKey.indexOf(':');
-        const gkScope = groupKey.slice(0, colonIdx);
-        const gkProjectKey = groupKey.slice(colonIdx + 1);
-        // Find all unarchived sessions under this group.
-        // scope is computed on the fly via computeScope(m) rather than reading the cached m.scope — just like projectKey, computed live,
-        // upholding the "frontend scope is the source of truth" contract and avoiding stale cached values causing missed/wrong archiving.
-        // One entry per conversation: archiving is the current record's state, so a superseded
-        // record is never addressed separately here.
-        const params = feedFilters();
-        params.set('view', 'project');
-        params.set('scope', gkScope);
-        params.set('project', gkProjectKey);
-        params.set('source', 'all');
-        params.set('hide_suspected', '0');
-        let toArchive;
-        try { toArchive = (await feedIdentities(params)).map(m => findItem(m.id) || m); }
-        catch { toast('Could not load this group'); return; }
-        if (toArchive.length === 0) { toast('Nothing to archive'); return; }
-        // Optimistic update: snapshot first, then roll back precisely from the snapshot on failure (consistent with single-item toggleArchive, no computeScope recompute)
-        const snapshot = toArchive.map(m => ({ m, scope: m.scope, archived: m.archived }));
-        toArchive.forEach(m => { m.archived = true; m.scope = 'archived'; });
-        render();
-        toast(`Archiving ${toArchive.length} session${toArchive.length > 1 ? 's' : ''}…`);
-        // Call the API serially, one at a time, to avoid concurrency overwhelming Python's single-threaded accept backlog
-        const failed = [];
-        for (const m of toArchive) {
-          try {
-            const res = await mutatingFetch(`/api/sessions/${encodeURIComponent(m.id)}/archive`, {
-              method: 'POST',
-              headers: {'Content-Type': 'application/json'},
-              body: JSON.stringify({archived: true}),
-            });
-            if (!res.ok) throw new Error('HTTP ' + res.status);
-          } catch (err) {
-            failed.push(m);
-          }
-        }
-        if (failed.length) {
-          // Roll back the failures: restore from the snapshot to the real pre-operation state (no scope recompute)
-          const failedSet = new Set(failed);
-          snapshot.forEach(s => { if (failedSet.has(s.m)) { s.m.archived = s.archived; s.m.scope = s.scope; } });
-          render();
-          toast(`Failed to archive ${failed.length} session(s)`);
-        } else {
-          const restored = snapshot;
-          toast(`Archived ${toArchive.length} session${toArchive.length > 1 ? 's' : ''}`, {
-            action: { label: 'Undo', fn: () => {
-              restored.forEach(s => { s.m.archived = s.archived; s.m.scope = s.scope; });
-              render();
-              restored.forEach(s => mutatingFetch(`/api/sessions/${encodeURIComponent(s.m.id)}/archive`, {
-                method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({archived: false}),
-              }).catch(() => {}));
-            }}
-          });
-        }
-      });
-    }
-
-    const filesBtn = el.querySelector('[data-group-files]');
-    if (filesBtn) {
-      filesBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        const current = filesBtn.dataset.current;
-        const groupName = filesBtn.dataset.groupName || '';
-        let paths = [];
-        try { paths = JSON.parse(decodeURIComponent(filesBtn.dataset.paths || '%5B%5D')); } catch {}
-        if (current) openFilesModal(paths, current, groupName);
-      });
-    }
-
-    el.querySelector('[data-group-toggle]').addEventListener('click', (e) => {
-      if (e.target.closest('[data-group-archive]') || e.target.closest('[data-group-files]')) return;
-      const isOpen = el.classList.contains('open');
-      if (isOpen) {
-        // Collapse: remove from open, add to closed
-        state.groupOpen.delete(groupKey);
-        state.groupClosed.add(groupKey);
-      } else {
-        // Expand: remove from closed, add to open
-        state.groupClosed.delete(groupKey);
-        state.groupOpen.add(groupKey);
       }
       saveUIState();
       render();
@@ -4431,41 +4187,15 @@ function renderCard(m) {
   const suspectedBadge = isSuspected(m)
     ? `<div class="suspected-badge" title="Suspected because this session has one user turn">Suspected automated run · single-turn</div>`
     : '';
-  // The group header already shows the main repo name; the card only shows the .worktrees/<branch> suffix for worktree sessions,
-  // and the main-repo card doesn't render this row (project identity is read from the group header). Unknown paths still show a placeholder.
-  let pathLabel = '';
-  if (state.viewMode !== 'projects') {  // no group header names the project here
-    pathLabel = projectKey(m.project_path);
-    const trunk = stripWorktree(m.project_path);
-    if (trunk && m.project_path && m.project_path.length > trunk.length) {
-      pathLabel += ` · ${m.project_path.slice(trunk.length).replace(/^\//, '')}`;
-    }
-  } else if (!m.project_path) {
-    pathLabel = NO_WORKSPACE_KEY;
-  } else {
-    const trunk = stripWorktree(m.project_path);
-    if (trunk && m.project_path.length > trunk.length) {
-      pathLabel = m.project_path.slice(trunk.length).replace(/^\//, '');
-    }
-  }
-  // path row: when pathLabel is empty (i.e. a main-repo session), the whole row isn't rendered, preserving the original worktree-only display behavior.
-  const pathrow = pathLabel
-    ? `<div class="card-pathrow">
-        <span class="card-wtpath" title="${escapeHtml(m.project_path || '')}">${escapeHtml(pathLabel)}</span>
-      </div>`
-    : '';
-  // Card top-right Files entry: a per-card shortcut for the folder header's Files button.
-  // When the top already has a title or a worktree pathrow, it floats at the far right of the same level as the title; when neither exists (a main repo with no /title),
-  // the foot row is the visual top, and floating would collide with the actions, so it's tucked into the far right of the actions instead (icon-only, saving horizontal space).
-  // Adding .btn-icon makes the inline version default to 12×12, aligning with NOTE/STAR/ARCHIVE;
-  // the absolute version `.card-files-btn svg` overrides it to 14×14 (higher specificity).
+  // The project row: a readable name for where the session ran; the tooltip has the full path.
+  const pathrow = `<div class="card-pathrow">
+        <span class="card-wtpath" title="${escapeHtml(m.project_path || '')}">${escapeHtml(cardProjectLabel(m.project_path))}</span>
+      </div>`;
+  // Card top-right Files entry: recently modified files in this session's folder. It floats at
+  // the far right of the project row, which every card has; `.card-files-btn svg` sizes it 14×14.
   const filesSvg = '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
-  const hasTopRow = !!titleBlock || !!pathrow;
-  const filesAbsBtn = (m.project_path && hasTopRow)
+  const filesAbsBtn = m.project_path
     ? `<button class="card-files-btn" data-act="files" data-tooltip="Recently modified files" aria-label="Files">${filesSvg}</button>`
-    : '';
-  const filesInlineBtn = (m.project_path && !hasTopRow)
-    ? `<button class="btn btn-files-inline" data-act="files" data-tooltip="Recently modified files" aria-label="Files">${filesSvg}</button>`
     : '';
   const SRC_CHIP = {
     devin: ['DEV', 'source-devin', 'Devin Local'],
@@ -4527,7 +4257,6 @@ function renderCard(m) {
           <button class="btn" data-act="note" data-tooltip="Edit note" aria-label="Edit note">${ICONS.note}</button>
           <button class="btn btn-star ${m.starred ? 'starred' : ''}" data-act="star" data-tooltip="${m.starred ? 'Unstar' : 'Star'}" aria-label="${m.starred ? 'Unstar' : 'Star'}">${ICONS.star}</button>
           <button class="btn ${archiveClass}" data-act="archive" data-tooltip="${m.archived ? 'Unarchive' : 'Archive'}" aria-label="${m.archived ? 'Unarchive' : 'Archive'}">${archiveIcon}</button>
-          ${filesInlineBtn}
         </div>
       </div>
       ${lineageBlock}
@@ -4704,8 +4433,8 @@ function bindCardEvents(cards = document.querySelectorAll('.card')) {
       const url = `${location.origin}/?session=${encodeURIComponent(m ? shareId(m) : id)}`;
       navigator.clipboard.writeText(url).then(() => toast('Copied session link'), () => toast('Copy failed'));
     });
-    // Files shortcut entry: uses this card's project_path as current, and all paths with the same projectKey as tabs,
-    // matching the behavior of the folder header's Files btn (the modal can still switch worktree tabs).
+    // Files: this card's project_path is the current tab; every loaded path with the same
+    // projectKey (the main repo and its worktrees) becomes another tab.
     card.querySelector('[data-act="files"]')?.addEventListener('click', (e) => {
       e.stopPropagation();
       const m = findItem(id);
@@ -4716,7 +4445,7 @@ function bindCardEvents(cards = document.querySelectorAll('.card')) {
         if (it.project_path && projectKey(it.project_path) === key) pathSet.add(it.project_path);
       }
       const paths = sortGroupPaths([...pathSet]);
-      openFilesModal(paths, m.project_path, key);
+      openFilesModal(paths, m.project_path, cardProjectLabel(m.project_path));
     });
     card.querySelector('[data-act="archive"]').addEventListener('click', (e) => {
       e.stopPropagation();

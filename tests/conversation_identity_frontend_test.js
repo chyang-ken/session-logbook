@@ -28,7 +28,7 @@ const saveUIState = () => {};
 vm.runInContext(section('// ---------- Conversation identity ----------',
                         '// Column width bounds'), context);
 vm.runInContext(section('function cardDefaultCollapsed(scope)',
-                        'function renderDots('), context);
+                        'function bucketByScope('), context);
 vm.runInContext(section('function displayedItems()', 'let _hasRendered'), context);
 vm.runInContext(section('function applySearchHits(hits', 'async function load('), context);
 vm.runInContext(section('function pruneCardCollapsed()', 'const _saved ='), context);
@@ -287,8 +287,8 @@ assert.ok(toasts[0].startsWith('Note failed: '), toasts[0]);
   })()`);
   vm.runInContext(section('function renderCard(', 'function renderMsg('), context);
   run(`
-    const ICONS = {}, renderMsg = () => '', projectKey = () => '',
-          stripWorktree = () => '', escapeHtml = String, activityISO = () => '', relTime = () => '';
+    const ICONS = {}, renderMsg = () => '', cardProjectLabel = () => '',
+          escapeHtml = String, activityISO = () => '', relTime = () => '';
     const child = {id:'child-card', display_title:'Example branch', scope:'recent',
                    branch_parent_id:'parent-conversation', forked_from_record_id:'parent-record'};
     for (const collapsed of [true, false]) {

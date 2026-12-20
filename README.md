@@ -124,7 +124,7 @@ subagent layouts and per-project session-directory settings are not auto-discove
 - **Cross-project timeline** — the default view sorts Sessions by last activity across projects.
 - **Suspected automated-run filter** — single-turn Sessions are hidden by default with an explicit filter and an empty-result recovery action. Confirm human participation to correct a false positive.
 - **Personal titles** — add a local name for future retrieval; source titles remain intact and searchable.
-- **Optional four-zone project view** — Starred / Recent / Dusty / Archived, grouped by project (by the last two path segments; `.worktrees/` fold into their parent).
+- **Optional status view** — Starred / Recent / Dusty / Archived, one newest-first list each. Every card names its project (`my-app · web/src`; worktrees fold into their repository).
 - **Time decay** — a Session untouched for N days drops into 🕸 Dusty automatically (toggle 7 / 14 / 21 days in the UI).
 - **Star / Archive / Note** — lightweight organizing that persists to `~/.session-logbook/state.json`.
 - **Files panel** — browse a project's recently-changed files or fuzzy-find by name (`fd`-backed).
