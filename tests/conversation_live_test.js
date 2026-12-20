@@ -384,6 +384,14 @@ for (const standalone of [false,true]) {
   // The reader's own message counter, the j/k range and the goto ceiling all read "1".
   assert.ok(head.innerHTML.includes('1 msgs'),where+' counted an event as a message');
   assert.ok(head.innerHTML.includes('max="1"'),where+' let goto reach an event row');
+  // Compact reader header keeps Details popover and Find toggle in both modes.
+  assert.ok(head.innerHTML.includes('id="conv-details-trigger"'),where+' missing details trigger');
+  assert.ok(head.innerHTML.includes('id="conv-details-popover"'),where+' missing details popover');
+  assert.ok(head.innerHTML.includes('id="conv-find-toggle"'),where+' missing find toggle');
+  // Event rows use monochrome SVG icon slots rather than raw emoji glyphs.
+  for (const glyph of ['⏳', '🛎️', '📨']) {
+    assert.ok(!body.innerHTML.includes(glyph), where+' leaked emoji glyph '+glyph);
+  }
 }
 console.log('PASS: real renderer exposes conversation navigation in modal and full page');
 
