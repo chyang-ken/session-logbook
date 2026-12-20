@@ -45,6 +45,7 @@ from pathlib import Path
 _TMP = Path(tempfile.mkdtemp(prefix='logbook-audit-'))
 os.environ['SESSION_LOGBOOK_HISTORY_INDEX'] = 'off'
 os.environ['SESSION_LOGBOOK_EVENTS'] = str(_TMP / 'runtime-events.sqlite3')
+os.environ['SESSION_LOGBOOK_CODEX_HEADS'] = 'off'
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 import server  # noqa: E402  (the environment above has to be set first)

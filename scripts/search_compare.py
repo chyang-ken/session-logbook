@@ -80,7 +80,8 @@ def run(label, checkout, state, queries_file, out_file):
     print(f"== {label}: {checkout}", flush=True)
     env = dict(os.environ, SESSION_LOGBOOK_HISTORY_INDEX=str(state / "history-index.sqlite3"),
                SESSION_LOGBOOK_EVENTS=str(state / "events.db"),
-               SESSION_LOGBOOK_SEARCH_TEXT=str(state / "search-text"))
+               SESSION_LOGBOOK_SEARCH_TEXT=str(state / "search-text"),
+               SESSION_LOGBOOK_CODEX_HEADS=str(state / "codex-heads.sqlite3"))
     runner = state / "runner.py"
     runner.write_text(RUNNER)
     subprocess.run([sys.executable, str(runner), str(state), str(queries_file), str(out_file)],

@@ -25,7 +25,9 @@ At enough volume, managing every Session by hand stops working. Session Logbook 
 
 ## Quickstart
 
-Requires **Python 3.9+** (standard library only — no `pip install`).
+Requires **Python 3.9+** (standard library only — no `pip install`). Codex compresses older
+rollouts to `.jsonl.zst`; reading those also needs zstd, either the `zstd` command or its
+library (`brew install zstd` on macOS; most Linux systems ship it), or Python 3.14+.
 
 ```bash
 git clone https://github.com/chyang-ken/session-logbook.git

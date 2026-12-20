@@ -45,6 +45,7 @@ from sources import claude_events
 from sources import codex as codex_source
 from sources import kimi as kimi_source
 from sources import markdown_plain
+from sources import transcript_io
 from sources.claude_text import (assistant_search_words, human_turn_words, normalize_record,
                                  project_message_ids, project_wake_words)
 
@@ -257,11 +258,12 @@ def _lock_for(sidecar):
         return _locks.setdefault(str(sidecar), threading.Lock())
 
 
-def refresh(source, kind, store, budget):
+def refresh(source, kind, store, budget, readonly=False):
     """Bring one sidecar up to date if that reads at most `budget` source bytes.
 
     Return (sidecar path or None, source bytes read). None means the caller must treat
-    the source as unindexed for now. kind is "codex" or "generic".
+    the source as unindexed for now. kind is "codex" or "generic". readonly: only report a
+    sidecar that is already fresh; never write one.
     """
     sidecar = sidecar_path(store, source)
     try:
@@ -276,7 +278,7 @@ def refresh(source, kind, store, budget):
     if held is not None and tuple(held[:3]) == stamp:
         _fresh[key] = stamp
         return sidecar, 0
-    if _failed.get(str(sidecar)) == stamp:
+    if readonly or _failed.get(str(sidecar)) == stamp:
         return None, 0
     lock = _lock_for(sidecar)
     if not lock.acquire(blocking=False):
@@ -298,9 +300,16 @@ def refresh(source, kind, store, budget):
 
 
 def _update(source, kind, sidecar, st, stamp, held, budget):
-    with open(source, "rb") as f:
+    # A compressed rollout is never appended to in place, and its covered-byte count is in
+    # decompressed bytes, so it is always rebuilt whole. Its compressed size is checked
+    # against the budget before anything is decompressed.
+    compressed = transcript_io.is_compressed(source)
+    if compressed and st.st_size > budget:
+        return None, 0
+    with transcript_io.open_binary(source) as f:
         start = 0
-        if held is not None and held[0] == st.st_ino and held[3] <= st.st_size:
+        if (not compressed and held is not None and held[0] == st.st_ino
+                and held[3] <= st.st_size):
             if _edges(f, held[3]) == (held[4], held[5]):
                 start = held[3]
         if st.st_size - start > budget:
@@ -383,13 +392,14 @@ def _rg_files(rg_executable, term, files, chunk_bytes, gaps=True):
     return hits
 
 
-def prefilter(terms, items, store, rg_executable, budget, chunk_bytes, gaps=True):
+def prefilter(terms, items, store, rg_executable, budget, chunk_bytes, gaps=True, readonly=False):
     """Prefilter (source, kind) items through their sidecars.
 
     Return (sources whose sidecar holds every term, unindexed sources), or None when the
     sidecars cannot be used for this query at all. `budget` caps the source bytes read to
     bring stale sidecars up to date; the rest are unindexed for this call and, with
-    BACKGROUND on, handed to the builder thread.
+    BACKGROUND on, handed to the builder thread. readonly: use fresh sidecars only, and
+    neither write nor queue any.
     """
     try:
         for term in terms:
@@ -400,7 +410,7 @@ def prefilter(terms, items, store, rg_executable, budget, chunk_bytes, gaps=True
     began = time.monotonic()
     read = 0
     for source, kind in items:
-        sidecar, spent = refresh(source, kind, store, budget)
+        sidecar, spent = refresh(source, kind, store, budget, readonly)
         if sidecar is None:
             unindexed.append(source)
             stale.append((source, kind))
@@ -411,7 +421,7 @@ def prefilter(terms, items, store, rg_executable, budget, chunk_bytes, gaps=True
         fresh.setdefault(str(sidecar), []).append(source)
     stats["refresh_seconds"] += time.monotonic() - began
     stats["refresh_bytes"] += read
-    if stale:
+    if stale and not readonly:
         kick(stale, store)
     stats["indexed"] += len(fresh)
     stats["unindexed"] += len(unindexed)

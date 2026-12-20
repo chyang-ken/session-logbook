@@ -68,7 +68,8 @@ BENCH_DIR = _main_checkout() / "_private" / "search-bench"
 LOCAL_QUERIES = BENCH_DIR / "queries.local.json"
 HISTORY = BENCH_DIR / "history.jsonl"
 HOME_STATE = Path.home() / ".session-logbook"
-STATE_FILES = ("state.json", "scan-cache.json", "scan-cache.sqlite3", "history-index.sqlite3")
+STATE_FILES = ("state.json", "scan-cache.json", "scan-cache.sqlite3", "history-index.sqlite3",
+               "codex-heads.sqlite3")
 
 # A candidate fails when, in any scenario, the typical query (median of the per-query
 # candidate/baseline ratios) is more than TYPICAL slower, or any one query is more than
@@ -253,6 +254,7 @@ class Build:
         self.env = dict(os.environ, SESSION_LOGBOOK_HISTORY_INDEX=str(self.state / "history-index.sqlite3"),
                         SESSION_LOGBOOK_EVENTS=str(self.state / "events.sqlite3"),
                         SESSION_LOGBOOK_SEARCH_TEXT=str(self.state / "search-text"),
+                        SESSION_LOGBOOK_CODEX_HEADS=str(self.state / "codex-heads.sqlite3"),
                         PYTHONDONTWRITEBYTECODE="1")
         self.proc = None
 

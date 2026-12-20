@@ -184,6 +184,11 @@ def digest_header(jsonl_path, source="claude", source_files=None, scope=None) ->
         lines += ['# EFFECTIVE HISTORY SOURCES:']
         lines += [f"# {f['relation']}: {f['path']} L{f['first_line']}-L{f['last_line']} (session {f['session_id']})" for f in files]
         lines += ['# A source file path is not the stable Session ID; inherited sources belong to their own session.']
+        if any(str(f['path']).endswith('.zst') for f in files) or str(jsonl_path).endswith('.zst'):
+            # Codex compressed these in place; the anchors count decompressed lines.
+            lines += ['# A .zst source is zstd-compressed: its [L#] are lines of the decompressed '
+                      'file. Read them with `zstd -dc <file>` or the Agent CLI\'s '
+                      '`evidence <id> --line N`, not as raw bytes.']
         meta = codex._read_session_meta(jsonl_path)
         forked = codex_history.fork_lineage(meta)
         if branch:

@@ -21,7 +21,9 @@ Session 多到一定程度后，逐个手动管理就不再可持续。Session L
 
 ## 快速开始
 
-需要 **Python 3.9+**（仅用标准库 —— 无需 `pip install`）。
+需要 **Python 3.9+**（仅用标准库 —— 无需 `pip install`）。Codex 会把较早的会话记录压缩成
+`.jsonl.zst`；读取这类记录还需要 zstd（`zstd` 命令或它的库均可，macOS 上 `brew install zstd`，
+多数 Linux 自带），或使用 Python 3.14+。
 
 ```bash
 git clone https://github.com/chyang-ken/session-logbook.git
