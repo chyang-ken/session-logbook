@@ -1,5 +1,7 @@
 """Synthetic Devin Local SQLite coverage; never uses private session fixtures."""
 from contextlib import closing
+import contextlib
+import io
 import json
 import sqlite3
 import tempfile
@@ -138,7 +140,9 @@ class DevinSourceTests(unittest.TestCase):
                               if isinstance(action, cli.argparse._SubParsersAction)
                               for sub in action.choices.values()]
         for each in actions:
-            self.assertNotIn('devin', each.format_help().lower(), each.prog)
+            text = each.format_help().lower()
+            for word in ('devin', '[n#]', 'sessions.db', 'database'):
+                self.assertNotIn(word, text, (each.prog, word))
         with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
             cli.parse_args(['search', 'x', '--source', 'devin'])
         self.assertIn('invalid choice', err.getvalue())
@@ -147,6 +151,72 @@ class DevinSourceTests(unittest.TestCase):
                 with contextlib.redirect_stderr(io.StringIO()) as err:
                     self.assertEqual(cli.main(['locate', target]), 1)
                 self.assertNotIn('Devin', err.getvalue())
+
+    def _other_roots_empty(self, claude_root=None, state=None):
+        stack = contextlib.ExitStack()
+        for target, name, value in (
+                (server, 'PROJECTS_DIR', claude_root or self.root / 'no-claude'),
+                (server.codex_source, 'CODEX_ROOT', self.root / 'no-codex'),
+                (server.codex_source, 'CODEX_ARCHIVED_ROOT', self.root / 'no-codex-a'),
+                (server.kimi_source, 'KIMI_SESSIONS_ROOT', self.root / 'no-kimi'),
+                (server.pi_source, 'PI_SESSIONS_ROOT', self.root / 'no-pi'),
+                (server.ag_source, 'AG_ROOT', self.root / 'no-ag'),
+                (server.ag_source, 'AG_BRAIN', self.root / 'no-ag-brain'),
+                (server, 'SCAN_CACHE_FILE', self.root / 'scan-cache.json'),
+                (server, '_cache', {}),
+                (server, '_state', state if state is not None else {}),
+                (server, '_state_loaded', True),
+                (server, 'load_state', lambda: None)):
+            stack.enter_context(mock.patch.object(target, name, value))
+        return stack
+
+    def _cli_error(self, *argv):
+        with contextlib.redirect_stderr(io.StringIO()) as err, \
+             contextlib.redirect_stdout(io.StringIO()) as out:
+            code = cli.main(list(argv))
+        return code, err.getvalue().strip(), out.getvalue()
+
+    def test_its_ids_get_word_for_word_the_unknown_target_answer(self):
+        # Review finding: "devin:" answered "no session owns" while any other unknown prefix
+        # answered "no session matches", which showed the CLI knows the namespace.
+        with self._other_roots_empty():
+            for present, absent in (('devin:alpha', 'example:alpha'),
+                                    ('devin:does-not-exist', 'example:does-not-exist')):
+                code, err, _ = self._cli_error('locate', present)
+                other = self._cli_error('locate', absent)[1]
+                self.assertEqual((code, err), (1, other.replace('example:', 'devin:')))
+
+    def test_a_broken_database_is_never_opened_by_the_cli(self):
+        # Review finding: the CLI used the dashboard's lookup, which opens the database for a
+        # devin: id, so a broken file surfaced its own error and a stored title for one of its
+        # sessions broke an ordinary search.
+        devin.database_path().write_bytes(b'not a database')
+        state = {'devin:alpha': {'title_override': 'quarterly planning'}}
+        with self._other_roots_empty(state=state), \
+             mock.patch.object(devin, '_connect', side_effect=AssertionError('opened')):
+            self.assertEqual(self._cli_error('locate', 'devin:alpha')[1],
+                             '{"error": "no session matches \'devin:alpha\'"}')
+            self.assertEqual(cli.search_sessions('quarterly planning'), [])
+            self.assertEqual(cli.search_sessions('quarterly planning', source='claude'), [])
+
+    def test_data_root_inside_another_sources_root_is_still_unreachable(self):
+        # Review finding: with its data root placed under the Claude projects directory, the
+        # database file was taken for a Claude transcript and `evidence` printed its bytes.
+        claude_root = self.root.parent / (self.root.name + '-claude')
+        with mock.patch.object(devin, 'DEVIN_ROOT', claude_root / 'demo'), \
+             self._other_roots_empty(claude_root=claude_root):
+            db = devin.database_path()
+            db.parent.mkdir(parents=True)
+            db.write_bytes((self.root / 'cli' / 'sessions.db').read_bytes())
+            self.addCleanup(lambda: __import__('shutil').rmtree(claude_root, ignore_errors=True))
+            self.assertIsNone(cli.detect_source(db))
+            self.assertIsNone(cli.detect_source(devin.reference('alpha')))
+            code, err, out = self._cli_error('evidence', str(db), '--line', '1',
+                                             '--context', '100', '--max-chars', '0')
+            self.assertEqual((code, out), (1, ''))
+            self.assertIn('unsupported or unrecognized session transcript', err)
+            self.assertNotIn('payment', err)
+            self.assertEqual(list(cli.iter_session_paths()), [])
 
     def test_dashboard_still_lists_and_reads_this_source(self):
         with mock.patch.object(server, 'PROJECTS_DIR', self.root/'missing'), \
