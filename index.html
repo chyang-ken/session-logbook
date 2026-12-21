@@ -142,9 +142,23 @@
     display: flex; align-items: center; gap: 8px; flex-shrink: 0;
   }
   .head-right { margin-left: auto; }
-  .head-status { display: inline-flex; align-items: center; gap: 6px; padding: 0 4px; }
-  .head-right .refresh-btn { flex-shrink: 0; background: none; border-color: transparent; width: 30px; height: 30px; }
-  .head-right .refresh-btn:hover { background: var(--bg-hover); border-color: transparent; }
+  .head-divider {
+    width: 1px; height: 16px; background: var(--border);
+    margin: 0 2px; flex-shrink: 0;
+  }
+  .head-list-tools {
+    display: inline-flex; align-items: center; gap: 2px; flex-shrink: 0;
+  }
+  .head-status {
+    display: inline-flex; align-items: center; justify-content: flex-end;
+    gap: 6px; padding: 0 4px; min-width: 108px;
+  }
+  .head-left .refresh-btn, .head-right .refresh-btn {
+    flex-shrink: 0; background: none; border-color: transparent; width: 30px; height: 30px;
+  }
+  .head-left .refresh-btn:hover, .head-right .refresh-btn:hover {
+    background: var(--bg-hover); border-color: transparent;
+  }
   /* Source filter dropdown: replaces the original title, showing the current filter state + ▾.
      Semantics: which side's sessions are currently shown (All/Claude/Codex). */
   .source-filter {
@@ -266,7 +280,7 @@
     font-size: 11px;
   }
   .search-wrap {
-    position: relative; flex: 1 1 320px; min-width: 260px; max-width: 560px; height: 32px;
+    position: relative; flex: 1 1 280px; min-width: 220px; max-width: 520px; height: 32px;
   }
   .search-icon {
     position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
@@ -298,32 +312,85 @@
   }
   .search-clear:hover { background: var(--text-1); }
   .search-wrap.has-value .search-clear { display: flex; }
-  /* Search-in-progress indicator: neutral chrome, reuses --border/--text-3, doesn't occupy a semantic color */
-  .search-spinner {
-    position: absolute; right: 9px; top: 50%; transform: translateY(-50%); margin-top: 0;
-    width: 13px; height: 13px; border-radius: 50%;
-    border: 2px solid var(--border); border-top-color: var(--text-3);
-    animation: search-spin 0.6s linear infinite;
-    display: none; pointer-events: none;
+
+  /* Standalone search status strip (Style 1: flat tinted toolbar below the header, distinct from white session cards) */
+  .search-status-host {
+    flex-shrink: 0;
+    padding: 12px 28px 0;
   }
-  .search-wrap.searching .search-spinner { display: block; }
-  /* The × stays usable during a search; the spinner moves left of it. */
-  .search-wrap.searching.has-value .search-spinner { right: 30px; }
-  .search-wrap.searching.has-value .search { padding-right: 48px; }
-  /* How much of the library a running search has covered: neutral chrome, a 2px line along
-     the bottom edge of the box, filled from the newest sessions to the oldest. */
-  .search-progress {
-    /* Hugs the inner bottom border so it never crosses text. */
-    position: absolute; left: 6px; right: 6px; bottom: 1px; top: auto; height: 2px;
-    border-radius: 1px; background: var(--border-light); overflow: hidden;
-    display: none; pointer-events: none;
+  .search-status-host[hidden] { display: none; }
+  .search-status-bar {
+    position: relative;
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    min-height: 36px; padding: 6px 12px 8px;
+    border-radius: 6px; border: none;
+    background: rgba(var(--role-assistant-rgb), 0.10);
+    overflow: hidden;
   }
-  .search-wrap.searching .search-progress { display: block; }
-  .search-progress-fill {
-    height: 100%; width: 0; background: var(--text-3);
-    transition: width 0.3s ease-out;
+  .search-status-host[data-view="timeline"] .search-status-bar {
+    max-width: 920px; margin: 0 auto;
   }
-  @keyframes search-spin { to { transform: translateY(-50%) rotate(360deg); } }
+  .search-status-bar.is-paused { background: rgba(217, 119, 6, 0.10); }
+  .search-status-bar.is-error { background: rgba(220, 38, 38, 0.08); }
+  .search-status-bar.is-done { background: rgba(var(--sage-rgb), 0.10); }
+  .search-status-bar.is-empty { background: var(--bg-hover); }
+  .ssb-left {
+    display: flex; align-items: center; gap: 8px; min-width: 0;
+    font-family: var(--font-mono); font-size: 11px; color: var(--text-2);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .ssb-primary {
+    font-weight: 600; color: var(--text-1); font-variant-numeric: tabular-nums;
+  }
+  .ssb-sep { color: var(--text-4); }
+  .ssb-meta { color: var(--text-2); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
+  .ssb-error-text { color: var(--rust); font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+  .ssb-dot {
+    width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0; background: var(--text-3);
+  }
+  .ssb-dot.active { background: var(--accent); }
+  .ssb-dot.done { background: var(--sage); }
+  .ssb-dot.paused { background: var(--gold); }
+  .ssb-dot.error { background: var(--rust); }
+  .ssb-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+  .ssb-btn {
+    height: 24px; padding: 0 9px; border-radius: 5px;
+    border: 1px solid var(--border); background: var(--bg-card);
+    font-family: var(--font-mono); font-size: 11px; color: var(--text-2);
+    cursor: pointer; white-space: nowrap;
+  }
+  .ssb-btn:hover { color: var(--text-1); border-color: var(--text-3); }
+  .ssb-btn.accent {
+    color: var(--accent); border-color: rgba(var(--role-assistant-rgb), 0.35);
+  }
+  .ssb-btn.accent:hover { background: rgba(var(--role-assistant-rgb), 0.08); }
+  .ssb-btn.danger:hover { color: var(--rust); border-color: rgba(220, 38, 38, 0.35); }
+  .ssb-link {
+    background: none; border: none; padding: 0 2px; cursor: pointer;
+    font-family: var(--font-mono); font-size: 11px; color: var(--accent);
+    text-decoration: underline; text-underline-offset: 2px; white-space: nowrap;
+  }
+  .ssb-link:hover { color: var(--text-1); }
+  .ssb-track {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 2px;
+    background: rgba(0, 0, 0, 0.06); overflow: hidden;
+  }
+  .ssb-fill {
+    height: 100%; width: 0; background: var(--accent);
+    transition: width 0.28s ease-out;
+  }
+  .ssb-fill.paused { background: var(--gold); }
+  .ssb-fill.error { background: var(--rust); }
+  .ssb-fill.done { background: var(--sage); }
+  .ssb-fill.indeterminate {
+    width: 32% !important;
+    animation: ssb-slide 1.2s ease-in-out infinite;
+  }
+  @keyframes ssb-slide {
+    0% { transform: translateX(-110%); }
+    100% { transform: translateX(340%); }
+  }
+  body.search-bar-visible main { padding-top: 12px; }
 
   /* ===== Icon consolidation: SVG replaces the scattered unicode ✕/×/▾/▸/↑/↓, with uniform size + centering ===== */
   /* Close/clear: ghost close (conv/files/qq/find-clear) flex-centered; the filled-circle clear is already flex */
@@ -410,6 +477,11 @@
     width: 6px; height: 6px; border-radius: 50%; flex-shrink: 0;
     background: rgba(var(--sage-rgb), 0.40);
     transition: background 0.4s, box-shadow 0.4s, transform 0.4s;
+  }
+  .live-dot.paused {
+    background: var(--text-4);
+    box-shadow: none;
+    transform: none;
   }
   .live-dot.beat {
     background: var(--sage);
@@ -2586,6 +2658,7 @@
     .search-wrap { order: 1; flex: 1 1 100%; max-width: none; min-width: 0; }
     .head-left { order: 2; }
     .head-right { order: 3; margin-left: auto; }
+    .search-status-host { padding: 10px 16px 0; }
   }
   @media (max-width: 960px) {
     body:not(.standalone) { height: auto; min-height: 100vh; }
@@ -2596,8 +2669,9 @@
     .page-head { padding: 10px 16px; }
   }
   @media (max-width: 680px) {
+    .head-left { flex-wrap: wrap; }
     .head-right { flex-wrap: wrap; margin-left: 0; }
-    .head-status { margin-left: 0; }
+    .head-status { margin-left: 0; min-width: 0; justify-content: flex-start; }
   }
 </style>
 </head>
@@ -2623,28 +2697,31 @@
       <button type="button" data-view="timeline">Timeline</button>
       <button type="button" data-view="status" title="Recent, Starred, Dusty and Archived, without project groups">Status</button>
     </div>
-  </div>
-  <div class="search-wrap" id="search-wrap">
-    <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-    <textarea class="search" id="search" rows="1" aria-label="Search sessions" placeholder="Search sessions" title="Search titles, messages, or session IDs. Multiple words must all match."></textarea>
-    <span class="search-spinner" aria-hidden="true"></span>
-    <div class="search-progress" aria-hidden="true"><div class="search-progress-fill"></div></div>
-    <button class="search-clear" id="search-clear" type="button" title="Clear search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
-  </div>
-  <div class="head-right">
+    <span class="head-divider" aria-hidden="true"></span>
     <label class="oneshot-toggle" title="Single-turn sessions are treated as suspected automated runs until you confirm otherwise">
       <input type="checkbox" id="hide-oneshot">
       <span id="suspected-filter-label">Suspected runs hidden</span>
     </label>
-    <button class="refresh-btn" id="collapse-all" type="button" title="Collapse all cards" aria-label="Collapse all cards"></button>
-    <button class="refresh-btn" id="refresh" title="Refresh" aria-label="Refresh"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></button>
-    <div class="head-status">
+    <span class="head-divider" aria-hidden="true"></span>
+    <span class="head-list-tools">
+      <button class="refresh-btn" id="collapse-all" type="button" title="Collapse all cards" aria-label="Collapse all cards"></button>
+      <button class="refresh-btn" id="refresh" title="Refresh" aria-label="Refresh"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="23 4 23 10 17 10"/><polyline points="1 20 1 14 7 14"/><path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/></svg></button>
+    </span>
+  </div>
+  <div class="search-wrap" id="search-wrap">
+    <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+    <textarea class="search" id="search" rows="1" aria-label="Search sessions" placeholder="Search sessions" title="Search titles, messages, or session IDs. Multiple words must all match."></textarea>
+    <button class="search-clear" id="search-clear" type="button" title="Clear search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button>
+  </div>
+  <div class="head-right">
+    <div class="head-status" id="head-status">
       <span class="live-dot" id="live-dot" data-tooltip="Live — auto-refreshing"></span>
       <span class="count" id="count">—</span>
     </div>
     <span id="qq-top-slot"></span>
   </div>
 </header>
+<div class="search-status-host" id="search-status-host" hidden></div>
 <main id="list"></main>
 <div class="toast" id="toast"></div>
 
@@ -2727,6 +2804,8 @@ const state = {
   searchPending: false,  // pages of the current search are still being fetched
   searchHasPage: false,  // the current search's first (newest) page has arrived
   searchError: null,     // why the current search stopped early (shown with a Retry button)
+  searchStopped: false,  // true after the user clicks Stop to keep current results
+  searchCursor: null,    // next cursor for Resume or partial-error Retry
   searchProgress: null,  // {searched, total}: records the current search has covered, from the newest
   sectionOpen: _saved
     ? new Set(_saved.sectionOpen)
@@ -3417,6 +3496,7 @@ const $count = document.getElementById('count');
 const $search = document.getElementById('search');
 const $searchWrap = document.getElementById('search-wrap');
 const $searchClear = document.getElementById('search-clear');
+const $searchStatusHost = document.getElementById('search-status-host');
 const $toast = document.getElementById('toast');
 
 // Normalize a cwd path to its "true project root": strip the worktree suffix.
@@ -3905,16 +3985,19 @@ let _hasRendered = false;  // The entrance animation runs only once: true on the
 function render() {
   renderList();
   watchFeedFooters();
-  syncSearchError();
+  if (typeof syncSearchStatusBar === 'function') syncSearchStatusBar();
 }
 
-// A search that failed says so, with a Retry button, instead of reading as "no matches".
-// With no match drawn the empty state carries the message (see renderList); this covers a
-// failure after earlier pages already drew matches.
-function syncSearchError() {
-  if (!state.q || !state.searchError || !$list.querySelector('.card')) return;
-  $list.insertAdjacentHTML('afterbegin', `<div class="search-error">Couldn't search older sessions: ${escapeHtml(state.searchError)}<button class="empty-action" id="search-retry">Retry</button></div>`);
-  document.getElementById('search-retry')?.addEventListener('click', () => startSearch(state.q));
+// Keep the top-right status indicator dedicated to global live polling (never search percentages).
+function syncHeadStatus(text) {
+  const dot = document.getElementById('live-dot');
+  if (dot) dot.classList.toggle('paused', !!state.q);
+  if (state.q) {
+    $count.textContent = 'Live paused';
+    if (dot) dot.dataset.tooltip = 'Auto-refresh paused while searching';
+    return;
+  }
+  if (typeof text === 'string') $count.textContent = text;
 }
 
 function renderList() {
@@ -3930,7 +4013,7 @@ function renderList() {
   const feed = state.q ? null : dashboardFeed;
   const sourceTotal = feed ? feed.sourceTotal : scopedItems.length;
   if (!state.q && sourceTotal === 0) {
-    $count.textContent = '0 sessions';
+    syncHeadStatus('0 sessions');
     if (state.sourceFilter === 'all') {
       // Truly zero sessions (first use / completely empty): teach + point to the real workflow, not a cold "No sessions match"
       $list.innerHTML = `<div class="empty"><div class="empty-title">No sessions yet</div><div class="empty-hint">Start a Claude / Codex session in the CLI and it will appear here automatically.</div></div>`;
@@ -3949,18 +4032,18 @@ function renderList() {
 
   const q = state.q.toLowerCase();
 
-  // No search results: a dedicated empty state, echoing the query term + one-click clear (distinguishing "nothing found" from "didn't search")
+  // No search results: skeleton cards while waiting, quiet empty states once stopped/failed/done.
   if (state.q && filtered.length === 0) {
-    $count.textContent = searchCountText(0);
+    syncHeadStatus();
     if (state.searchPending) {
-      // Show skeleton cards while waiting for the first matching page instead of a blank screen.
-      const checked = searchCheckedText();
       const skeletonCard = `<div class="skeleton-card" aria-hidden="true"><div class="skeleton-line" style="width:36%"></div><div class="skeleton-line" style="width:85%"></div><div class="skeleton-line" style="width:68%"></div></div>`;
-      $list.innerHTML = `<div class="search-skeleton-wrap"><div class="search-skeleton-status">Searching…${checked ? ` · ${checked}` : ''}</div>${skeletonCard}${skeletonCard}${skeletonCard}</div>`;
+      $list.innerHTML = `<div class="search-skeleton-wrap">${skeletonCard}${skeletonCard}${skeletonCard}</div>`;
+    } else if (state.searchStopped) {
+      $list.innerHTML = `<div class="empty"><div class="empty-title">Search paused</div><div class="empty-hint">Stopped before any matching sessions arrived.</div><button class="empty-action" id="search-empty-resume">Resume</button></div>`;
+      document.getElementById('search-empty-resume')?.addEventListener('click', () => resumeSearch());
     } else if (state.searchError) {
-      $count.textContent = '0 matches · search failed';
       $list.innerHTML = `<div class="empty"><div class="empty-title">Search for “${escapeHtml(state.q)}” failed</div><div class="empty-hint">${escapeHtml(state.searchError)}</div><button class="empty-action" id="search-retry">Retry</button></div>`;
-      document.getElementById('search-retry')?.addEventListener('click', () => startSearch(state.q));
+      document.getElementById('search-retry')?.addEventListener('click', () => resumeSearch());
     } else if (hiddenSuspected.length) {
       $list.innerHTML = `<div class="empty"><div class="empty-title">No visible matches for “${escapeHtml(state.q)}”</div><div class="empty-hint">${hiddenSuspected.length} matching suspected ${hiddenSuspected.length === 1 ? 'run is' : 'runs are'} hidden.</div><button class="empty-action" id="empty-show-suspected">Search suspected runs</button></div>`;
       document.getElementById('empty-show-suspected')?.addEventListener('click', () => {
@@ -3976,7 +4059,7 @@ function renderList() {
   }
 
   if (!state.q && (feed ? feed.total : filtered.length) === 0) {
-    $count.textContent = '0 / ' + sourceTotal + ' sessions';
+    syncHeadStatus('0 / ' + sourceTotal + ' sessions');
     const hidden = feed ? feed.hidden : hiddenSuspected.length;
     if (hidden) {
       $list.innerHTML = `<div class="empty"><div class="empty-title">No visible sessions</div><div class="empty-hint">${hidden} suspected ${hidden === 1 ? 'run is' : 'runs are'} hidden.</div><button class="empty-action" id="empty-show-suspected">Show suspected runs</button></div>`;
@@ -3990,11 +4073,11 @@ function renderList() {
   }
 
   if (state.q) {
-    $count.textContent = searchCountText(filtered.length);
+    syncHeadStatus();
   } else if (feed.total === sourceTotal) {
-    $count.textContent = sourceTotal + ' sessions';
+    syncHeadStatus(sourceTotal + ' sessions');
   } else {
-    $count.textContent = feed.total + ' / ' + sourceTotal + ' sessions';
+    syncHeadStatus(feed.total + ' / ' + sourceTotal + ' sessions');
   }
 
   if (state.viewMode === 'timeline') {
@@ -7026,6 +7109,7 @@ let searchSeq = 0;  // prevent stale requests from overwriting newer results
 const SEARCH_FIRST_PAGE = 20;
 const SEARCH_NEXT_PAGE = 100;
 const SEARCH_RETRY_DELAY_MS = 500;
+const SEARCH_DEBOUNCE_MS = 450;
 
 function searchPageUrl(q, limit, cursor) {
   return '/api/search?q=' + encodeURIComponent(q) + '&limit=' + limit
@@ -7052,8 +7136,7 @@ async function fetchSearchPage(url, isStale) {
   throw lastError;
 }
 
-// The count line during a search: one number, the matches found so far, and how much of
-// the library has been searched.
+// Summary text used by the standalone search status strip and frontend tests.
 function searchCountText(found) {
   let text = found + (found === 1 ? ' match' : ' matches');
   if (state.searchPending) {
@@ -7065,27 +7148,167 @@ function searchCountText(found) {
   return text;
 }
 
-function searchCheckedText() {
+function searchPercent() {
+  const p = state.searchProgress;
+  if (!p || !p.total) return null;
+  return Math.min(99, Math.max(1, Math.floor(100 * p.searched / p.total)));
+}
+
+function searchProgressMeta() {
   const p = state.searchProgress;
   if (!p || !p.total) return '';
-  return `${p.searched.toLocaleString('en-US')} of ${p.total.toLocaleString('en-US')} sessions checked, newest first`;
+  const pct = searchPercent();
+  return `${p.searched.toLocaleString('en-US')} / ${p.total.toLocaleString('en-US')}${pct === null ? '' : ` (${pct}%)`}`;
 }
 
-function syncSearchProgress() {
-  const fill = $searchWrap.querySelector?.('.search-progress-fill');
-  const p = state.searchProgress;
-  if (fill) fill.style.width = (p && p.total ? Math.min(100, 100 * p.searched / p.total) : 0) + '%';
+function syncSearchStatusBar(knownFound) {
+  const host = typeof $searchStatusHost !== 'undefined' ? $searchStatusHost : null;
+  if (!host) return;
+  const visible = !!state.q;
+  host.hidden = !visible;
+  if (typeof document !== 'undefined' && document.body?.classList) {
+    document.body.classList.toggle('search-bar-visible', visible);
+  }
+  if (!visible) {
+    host.innerHTML = '';
+    return;
+  }
+  const singleCol = state.viewMode !== 'status'
+    || !!$list.querySelector?.('.col-search-only, .search-skeleton-wrap, .empty');
+  host.dataset.view = singleCol ? 'timeline' : 'status';
+  const view = typeof knownFound === 'number'
+    ? { filteredCount: knownFound, hiddenCount: 0 }
+    : (() => {
+        const res = displayedItems();
+        return { filteredCount: res.filtered.length, hiddenCount: res.hiddenSuspected.length };
+      })();
+  const found = view.filteredCount;
+  const foundLabel = found === 1 ? '1 match' : `${found} matches`;
+  const pct = searchPercent();
+  const checkedMeta = searchProgressMeta();
+  const totalText = state.searchProgress?.total
+    ? `all ${state.searchProgress.total.toLocaleString('en-US')} checked`
+    : 'search complete';
+  const esc = typeof escapeHtml === 'function' ? escapeHtml : (s => String(s));
+
+  let mod = '';
+  let dotCls = 'active';
+  let primary = foundLabel;
+  let metaHtml = '';
+  let actionsHtml = '';
+  let fillCls = '';
+  let fillWidth = '0%';
+
+  if (state.searchPending) {
+    if (!state.searchHasPage && found === 0) {
+      primary = 'Searching newest…';
+      metaHtml = `<span class="ssb-meta">waiting for first page</span>`;
+      fillCls = ' indeterminate';
+    } else {
+      metaHtml = `<span class="ssb-meta">${checkedMeta || 'scanning older sessions…'}</span>`;
+      if (pct === null) fillCls = ' indeterminate';
+      else fillWidth = pct + '%';
+    }
+    actionsHtml = `<button class="ssb-btn danger" type="button" data-search-action="stop">Stop</button>`;
+  } else if (state.searchStopped) {
+    mod = ' is-paused';
+    dotCls = 'paused';
+    metaHtml = `<span class="ssb-meta">${pct === null ? 'stopped' : `stopped at ${pct}%`}</span>`;
+    actionsHtml = `<button class="ssb-btn accent" type="button" data-search-action="resume">Resume</button>`;
+    fillCls = ' paused';
+    fillWidth = (pct === null ? 0 : pct) + '%';
+  } else if (state.searchError) {
+    mod = ' is-error';
+    dotCls = 'error';
+    const label = found > 0 ? `older page failed (${state.searchError})` : `search failed (${state.searchError})`;
+    metaHtml = `<span class="ssb-error-text">${esc(label)}</span>`;
+    actionsHtml = `<button class="ssb-btn accent" type="button" data-search-action="retry">Retry</button>`;
+    fillCls = ' error';
+    fillWidth = (pct === null ? 0 : pct) + '%';
+  } else if (found === 0) {
+    mod = ' is-empty';
+    dotCls = '';
+    metaHtml = `<span class="ssb-meta">${totalText}</span>`;
+    actionsHtml = view.hiddenCount > 0
+      ? `<button class="ssb-link" type="button" data-search-action="show-hidden">+${view.hiddenCount} suspected hidden</button>`
+      : `<button class="ssb-btn" type="button" data-search-action="clear">Clear</button>`;
+  } else {
+    mod = ' is-done';
+    dotCls = 'done';
+    metaHtml = `<span class="ssb-meta">${totalText}</span>`;
+    if (view.hiddenCount > 0) {
+      actionsHtml = `<button class="ssb-link" type="button" data-search-action="show-hidden">+${view.hiddenCount} suspected hidden</button>`;
+    }
+    fillCls = ' done';
+    fillWidth = '100%';
+  }
+
+  const key = [mod, dotCls, primary, metaHtml, actionsHtml, fillCls].join('|');
+  const existing = host.querySelector?.('.search-status-bar');
+  if (existing && existing.dataset.key === key) {
+    const fill = existing.querySelector('.ssb-fill');
+    if (fill && !fillCls.includes('indeterminate')) fill.style.width = fillWidth;
+    return;
+  }
+  const track = mod === ' is-empty' ? '' : `<div class="ssb-track"><div class="ssb-fill${fillCls}" style="width:${fillWidth}"></div></div>`;
+  host.innerHTML = `<div class="search-status-bar${mod}" data-key="${esc(key)}"><div class="ssb-left"><span class="ssb-dot ${dotCls}"></span><span class="ssb-primary">${primary}</span><span class="ssb-sep">·</span>${metaHtml}</div><div class="ssb-actions">${actionsHtml}</div>${track}</div>`;
 }
 
-async function runPagedSearch(q, isStale) {
-  let cursor = null;
-  let first = true;
-  let drawnCount = -1;  // matches the list held when it was last drawn; -1: not drawn yet
-  state.searchPending = true;
-  state.searchHasPage = false;
+if (typeof $searchStatusHost !== 'undefined' && $searchStatusHost && $searchStatusHost.addEventListener) {
+  $searchStatusHost.addEventListener('click', (e) => {
+    const act = e.target.closest?.('[data-search-action]')?.dataset.searchAction;
+    if (!act) return;
+    if (act === 'stop') stopSearch();
+    else if (act === 'resume' || act === 'retry') resumeSearch();
+    else if (act === 'show-hidden') {
+      state.hideOneshot = false;
+      syncSuspectedFilterUI();
+      saveUIState();
+      filterChanged();
+    } else if (act === 'clear') {
+      $search.value = '';
+      syncSearchClear();
+      $search.dispatchEvent(new Event('input'));
+      $search.focus();
+    }
+  });
+}
+
+function stopSearch() {
+  if (!state.q || !state.searchPending) return;
+  ++searchSeq;
+  state.searchPending = false;
+  state.searchStopped = true;
+  if (typeof render === 'function' && !state.searchHasPage) render();
+  else syncSearchStatusBar();
+}
+
+async function resumeSearch() {
+  if (!state.q || (!state.searchStopped && !state.searchError)) return;
+  if (!state.searchCursor || !state.searchHasPage) return startSearch(state.q);
+  const seq = ++searchSeq;
+  const isStale = () => seq !== searchSeq;
+  state.searchStopped = false;
   state.searchError = null;
-  state.searchProgress = null;
-  syncSearchProgress();
+  if (await runPagedSearch(state.q, isStale, {resume: true})) {
+    await refreshListAfterSearch(state.q, isStale);
+  }
+}
+
+async function runPagedSearch(q, isStale, opts = {}) {
+  const resume = !!opts.resume;
+  let cursor = resume ? state.searchCursor : null;
+  let first = !resume;
+  let drawnCount = resume ? displayedItems().filtered.length : -1;
+  state.searchPending = true;
+  state.searchStopped = false;
+  state.searchError = null;
+  if (!resume) {
+    state.searchHasPage = false;
+    state.searchCursor = null;
+    state.searchProgress = null;
+  }
+  syncSearchStatusBar();
   try {
     do {
       const limit = first ? SEARCH_FIRST_PAGE : SEARCH_NEXT_PAGE;
@@ -7095,36 +7318,34 @@ async function runPagedSearch(q, isStale) {
       if (first) markLive();
       applySearchHits(page.hits, !first);
       cursor = page.next || null;
+      state.searchCursor = cursor;
       first = false;
       state.searchHasPage = true;
       state.searchPending = !!cursor;
       if (typeof page.total === 'number') state.searchProgress = {searched: page.searched, total: page.total};
-      $searchWrap.classList.toggle('searching', !!cursor);
-      syncSearchProgress();
+      syncSearchStatusBar();
       // Redrawing the list costs up to a second of frozen page once it holds hundreds of
       // cards. Pages arrive newest first, so once a screenful (TIMELINE_BATCH cards) is
       // drawn, later matches only land below it: the list is drawn while it is filling (and
-      // while it is still empty, so its "sessions checked" line moves), and once more when
-      // the last page lands. Other pages only update the count.
+      // while it is still empty, so skeleton cards give way immediately), and once more when
+      // the last page lands. Other pages only update the status bar.
       const found = displayedItems().filtered.length;
       if (drawnCount < 0 || !cursor || !found || (drawnCount < TIMELINE_BATCH && found > drawnCount)) {
         render();
         drawnCount = found;
       } else {
-        // Same count the list will show, without building the cards.
-        $count.textContent = searchCountText(found);
+        syncSearchStatusBar(found);
       }
     } while (cursor);
     return true;
   } catch (err) {
     if (isStale()) return false;
     // Keep the hits earlier pages drew; only a failed first page leaves nothing to show.
-    // Either way the page says the search failed and offers Retry (see syncSearchError).
     if (first) state.searchHits = {};
     state.searchPending = false;
+    state.searchStopped = false;
     state.searchError = (err && err.message) || 'the request failed';
-    $searchWrap.classList.remove('searching');
-    syncSearchProgress();
+    syncSearchStatusBar();
     render();
     return false;
   }
@@ -7163,9 +7384,10 @@ async function startSearch(q) {
   state.searchPending = true;
   state.searchHasPage = false;
   state.searchError = null;
+  state.searchStopped = false;
+  state.searchCursor = null;
   state.searchProgress = null;
-  $searchWrap.classList.add('searching');
-  syncSearchProgress();
+  syncSearchStatusBar(0);
   render();
   if (await runPagedSearch(q, isStale)) await refreshListAfterSearch(q, isStale);
 }
@@ -7228,15 +7450,17 @@ $search.addEventListener('input', () => {
     if (!newQ) {
       ++searchSeq;  // stop the pages of any search still arriving
       state.searchPending = false;
+      state.searchStopped = false;
+      state.searchCursor = null;
       state.searchError = null;
-      $searchWrap.classList.remove('searching');
       state.searchHits = {};
+      if (typeof syncSearchStatusBar === 'function') syncSearchStatusBar();
       load(true);
       return;
     }
 
     startSearch(newQ);
-  }, 250);
+  }, SEARCH_DEBOUNCE_MS);
 });
 
 // Both URL and saved queries use the same paged search on startup.

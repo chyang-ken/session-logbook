@@ -46,14 +46,15 @@ const feedPage = (cards, revision = 'a', total = cards.length) => ({cards, revis
                                           searched: n * 20, total: 100})));
   const counts = [];
   const origFetch = context.fetch;
-  context.fetch = async url => { counts.push(context.$count.textContent); return origFetch(url); };
+  context.fetch = async url => { counts.push(context.searchCountText(Object.keys(context.state.searchHits).length)); return origFetch(url); };
   await vm.runInContext('runPagedSearch("x", () => false)', context);
   assert.equal(renders, 4, 'three pages fill the screenful, the fourth only counts, the last draws');
   assert.equal(Object.keys(context.state.searchHits).length, 5, 'every page is kept');
   assert.equal(context.state.searchPending, false);
-  // One number on the count line, and how much of the library has been searched.
+  // searchCountText reports matches found so far and how much of the library has been searched.
   assert.ok(counts.includes('4 matches · searching… 80%'), counts.join('\n'));
   assert.deepEqual({...context.state.searchProgress}, {searched: 100, total: 100});
+  assert.equal(vm.runInContext('SEARCH_DEBOUNCE_MS', context), 450);
 
   // While nothing is on screen yet (an empty first page), each page redraws until a match shows.
   renders = 0; context.$list.cards = 0; context.state.searchHits = {};
@@ -194,6 +195,39 @@ const feedPage = (cards, revision = 'a', total = cards.length) => ({cards, revis
                                                          {text: 'only here', role: 'you', term: 'x'}]}])`, context);
   assert.deepEqual(Array.from(context.state.searchHits.cur, s => s.text), ['same words', 'only here']);
   assert.equal(context.state.searchHits.cur[1].from_older_record, true);
+
+  // Stopping a search keeps drawn matches and the cursor; resuming continues from that cursor.
+  context.state.searchHits = {};
+  context.state.items = [];
+  context.state.q = 'keep';
+  const resumeUrls = [];
+  let releaseSecond;
+  const secondPage = new Promise(resolve => { releaseSecond = resolve; });
+  context.fetch = async url => {
+    resumeUrls.push(url);
+    if (resumeUrls.length === 1) {
+      return {ok: true, json: async () => ({hits: [hit('k1')], next: 'cur1', searched: 20, total: 100})};
+    }
+    if (resumeUrls.length === 2) return secondPage;
+    if (url.startsWith('/api/session-feed?')) return {ok: true, json: async () => feedPage([{id: 'k1'}, {id: 'k2'}])};
+    return {ok: true, json: async () => ({hits: [hit('k2')], next: null, searched: 100, total: 100})};
+  };
+  const stoppedRun = vm.runInContext('(() => { const s = ++searchSeq; return runPagedSearch("keep", () => s !== searchSeq); })()', context);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  vm.runInContext('stopSearch()', context);
+  assert.equal(context.state.searchPending, false);
+  assert.equal(context.state.searchStopped, true);
+  assert.equal(context.state.searchCursor, 'cur1');
+  assert.deepEqual(Object.keys(context.state.searchHits), ['k1']);
+  releaseSecond({ok: true, json: async () => ({hits: [hit('stale-k')], next: null})});
+  assert.equal(await stoppedRun, false);
+  assert.deepEqual(Object.keys(context.state.searchHits), ['k1']);
+  await vm.runInContext('resumeSearch()', context);
+  assert.ok(resumeUrls[2].includes('cursor=cur1'), resumeUrls.join('\n'));
+  assert.deepEqual(Object.keys(context.state.searchHits).sort(), ['k1', 'k2']);
+  assert.equal(context.state.searchStopped, false);
+  assert.equal(context.state.searchPending, false);
 
   console.log('search paging frontend: all assertions passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });
