@@ -134,7 +134,7 @@
     backdrop-filter: blur(12px);
     border-bottom: 1px solid var(--border);
     padding: 9px 24px;
-    min-height: 54px;
+    min-height: 50px;
     display: flex; flex-direction: row; align-items: center; gap: 10px;
     flex-wrap: nowrap;
   }
@@ -152,9 +152,9 @@
   }
   .source-filter-trigger {
     display: flex; align-items: center; gap: 5px;
-    background: var(--bg-card); border: 1px solid var(--border);
+    background: none; border: 1px solid transparent;
     height: 32px;
-    padding: 0 10px;
+    padding: 0 8px;
     border-radius: 6px;
     font-size: 11px; font-weight: 500; color: var(--text-2);
     cursor: pointer; user-select: none;
@@ -162,7 +162,7 @@
     white-space: nowrap;
     transition: background 0.15s, color 0.15s, border-color 0.15s, box-shadow 0.15s;
   }
-  .source-filter-trigger:hover { color: var(--text-1); border-color: var(--text-3); }
+  .source-filter-trigger:hover { color: var(--text-1); background: var(--bg-hover); border-color: transparent; }
   /* After selecting a specific source: the whole trigger fills into a solid identity badge (apricot gold / slate gray),
      distinguishable at a glance even when collapsed. The All state stays neutral plain text. Hover doesn't flip to gold (it already has an identity color). */
   .source-filter[data-source="claude"] .source-filter-trigger,
@@ -266,7 +266,7 @@
     font-size: 11px;
   }
   .search-wrap {
-    position: relative; flex: 1; min-width: 200px; max-width: 480px;
+    position: relative; flex: 1 1 320px; min-width: 260px; max-width: 560px; height: 32px;
   }
   .search-icon {
     position: absolute; left: 10px; top: 50%; transform: translateY(-50%);
@@ -274,20 +274,23 @@
     pointer-events: none;
   }
   .search {
+    display: block;
     width: 100%;
     background: var(--bg-card);
     border: 1px solid var(--border);
     border-radius: 6px;
     color: var(--text-1);
     font: inherit; font-size: 13px;
-    height: 34px; padding: 7px 28px 6px 32px; resize: none; line-height: 18px;
+    height: 32px; padding: 6px 28px 6px 32px; resize: none; line-height: 18px;
+    white-space: nowrap; overflow-x: auto; overflow-y: hidden; scrollbar-width: none;
     outline: none;
     transition: border-color 0.2s, box-shadow 0.15s;
   }
+  .search::-webkit-scrollbar { display: none; }
   .search:focus { border-color: var(--accent); box-shadow: 0 0 0 2px var(--focus-ring); }
   .search::placeholder { color: var(--text-4); }
   .search-clear {
-    position: absolute; right: 6px; top: 50%; transform: translateY(-50%);
+    position: absolute; right: 7px; top: 50%; transform: translateY(-50%);
     display: none; align-items: center; justify-content: center;
     width: 18px; height: 18px; border: none; border-radius: 50%;
     background: var(--text-4); color: var(--bg); cursor: pointer;
@@ -297,7 +300,7 @@
   .search-wrap.has-value .search-clear { display: flex; }
   /* Search-in-progress indicator: neutral chrome, reuses --border/--text-3, doesn't occupy a semantic color */
   .search-spinner {
-    position: absolute; right: 8px; top: 50%; margin-top: -7px;
+    position: absolute; right: 9px; top: 50%; transform: translateY(-50%); margin-top: 0;
     width: 13px; height: 13px; border-radius: 50%;
     border: 2px solid var(--border); border-top-color: var(--text-3);
     animation: search-spin 0.6s linear infinite;
@@ -306,12 +309,12 @@
   .search-wrap.searching .search-spinner { display: block; }
   /* The × stays usable during a search; the spinner moves left of it. */
   .search-wrap.searching.has-value .search-spinner { right: 30px; }
-  .search-wrap.searching.has-value .search { padding-right: 50px; }
+  .search-wrap.searching.has-value .search { padding-right: 48px; }
   /* How much of the library a running search has covered: neutral chrome, a 2px line along
      the bottom edge of the box, filled from the newest sessions to the oldest. */
   .search-progress {
-    /* The box is a fixed 34px tall; this sits on its inner bottom edge. */
-    position: absolute; left: 8px; right: 8px; top: 30px; height: 2px;
+    /* Hugs the inner bottom border so it never crosses text. */
+    position: absolute; left: 6px; right: 6px; bottom: 1px; top: auto; height: 2px;
     border-radius: 1px; background: var(--border-light); overflow: hidden;
     display: none; pointer-events: none;
   }
@@ -320,7 +323,7 @@
     height: 100%; width: 0; background: var(--text-3);
     transition: width 0.3s ease-out;
   }
-  @keyframes search-spin { to { transform: rotate(360deg); } }
+  @keyframes search-spin { to { transform: translateY(-50%) rotate(360deg); } }
 
   /* ===== Icon consolidation: SVG replaces the scattered unicode ✕/×/▾/▸/↑/↓, with uniform size + centering ===== */
   /* Close/clear: ghost close (conv/files/qq/find-clear) flex-centered; the filled-circle clear is already flex */
@@ -373,17 +376,16 @@
   }
   .oneshot-toggle {
     display: inline-flex; align-items: center; gap: 6px;
-    height: 32px; padding: 0 9px;
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: 6px;
+    height: 32px; padding: 0 4px;
+    background: none;
+    border: none;
     font-family: var(--font-mono);  /* control label uses the mono chrome language (consistent with the adjacent count) */
     font-size: 11px; color: var(--text-2);
     white-space: nowrap; user-select: none; cursor: pointer;
-    transition: color 0.15s, border-color 0.15s;
+    transition: color 0.15s;
   }
   .oneshot-toggle input { margin: 0; cursor: pointer; }
-  .oneshot-toggle:hover { color: var(--text-1); border-color: var(--text-3); }
+  .oneshot-toggle:hover { color: var(--text-1); }
   /* The checkbox carries selection; the explicit label stays quiet and readable. */
   .oneshot-toggle input { accent-color: var(--accent); }
   /* Top-bar icon-only square buttons (collapse all / refresh): flex-centered + square, ensuring the SVG is strictly centered and both buttons are the same size.
@@ -785,15 +787,44 @@
     background: var(--source-kimi-chip-bg);
     color: var(--source-kimi-chip-fg);
   }
-  /* /title custom title: at the very top of the card, truncated to 1 line for compact scanning */
+  /* Card header: 2 compact rows (.card-top + .card-meta-row) */
+  .card-top {
+    display: flex; align-items: center; gap: 8px;
+    min-height: 22px; margin-bottom: 4px;
+  }
+  .card-top-main {
+    display: flex; align-items: center; gap: 6px;
+    flex: 1; min-width: 0;
+  }
+  .card-top-right {
+    display: inline-flex; align-items: center; gap: 6px;
+    margin-left: auto; flex-shrink: 0;
+  }
+  .card-meta-row {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px;
+    margin-bottom: 6px;
+  }
+  .card-files-inline {
+    background: none; border: none; padding: 4px 6px;
+    color: var(--text-3); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 4px;
+    transition: color 0.15s;
+  }
+  .card-files-inline:hover { color: var(--accent); }
+  .card-files-inline svg { width: 12px; height: 12px; display: block; }
+  /* /title custom title: sits on row 1 beside source chip and muted project label */
   .card-title {
     font-size: 14px; font-weight: 600;
     color: var(--text-1); line-height: 1.35;
-    margin-bottom: 3px;
-    padding-right: 26px;
-    display: -webkit-box;
-    -webkit-line-clamp: 1; -webkit-box-orient: vertical;
-    overflow: hidden; word-break: break-word;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    flex: 0 1 auto; min-width: 0;
+  }
+  .card-proj-inline {
+    font-family: var(--font-mono);
+    font-size: 11px; color: var(--text-3);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    flex: 0 2 auto; min-width: 0; max-width: 220px;
   }
   .suspected-badge, .conv-identity-label {
     display: inline-flex; align-items: center;
@@ -801,23 +832,10 @@
     letter-spacing: 0.06em; text-transform: uppercase;
     color: var(--text-3); background: var(--bg-hover);
     border: 1px solid var(--border); border-radius: 4px;
-    padding: 2px 6px;
+    padding: 1px 5px; white-space: nowrap; flex-shrink: 0;
   }
-  .suspected-badge { margin-bottom: 4px; }
-  /* worktree suffix on its own row: appears only for worktree sessions; main-repo sessions don't render this element */
-  .card-pathrow {
-    display: flex; align-items: center; gap: 8px;
-    margin-bottom: 4px;
-    min-width: 0;
-    padding-right: 26px;
-  }
-  .card-wtpath {
-    font-family: var(--font-mono);
-    font-size: 10px; color: var(--text-4);
-    white-space: nowrap; overflow: hidden;
-    text-overflow: ellipsis;
-    flex: 1; min-width: 0;
-  }
+  .card-top .source-chip { margin-right: 0; }
+  .card.collapsed .card-meta-row { margin-bottom: 4px; }
   /* Time tag: quiet neutral pill. Minimalist — stop_reason no longer hogs every timestamp with a fill color
      (end_turn is the expected default for a normal finish, not worth celebrating on every card; tool_use is neither an error nor warrants misusing star gold).
      "How it ended" is demoted to a hover tooltip for on-demand lookup; at rest, timestamps are uniformly neutral. */
@@ -1260,7 +1278,7 @@
   /* card-actions all icon-only: horizontal space is tight (4 buttons after adding files),
      so text sinks into the title attr as a tooltip. padding also tightens to 8/10; the separator is still drawn by .btn+.btn::before.
      The .btn in the conversation-view header is unaffected (it isn't under the .card-actions selector). */
-  .card-actions .btn { padding: 8px 10px; }
+  .card-actions .btn { padding: 4px 7px; }
   .card-sid-wrap {
     display: inline-flex; align-items: center; gap: 4px;
     flex: 0 1 auto; min-width: 0; overflow: hidden;
@@ -1525,20 +1543,20 @@
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     min-width: 0; flex: 0 1 auto;
   }
-  /* Inline muted subtitle on desktop so the title line stays single-row */
+  /* Inline muted subtitle on desktop so the title line stays single-row and title keeps priority */
   .conv-subtitle {
     font-family: var(--font-mono); font-size: 11px; color: var(--text-3);
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-    max-width: 300px; flex: 0 1 auto;
+    max-width: 220px; flex: 0 100 auto; min-width: 0;
   }
-  .conv-inline-link {
-    border: 0; background: none; color: var(--text-3);
-    padding: 2px 6px; border-radius: 4px;
-    font-family: var(--font-mono); font-size: 10px;
-    cursor: pointer; white-space: nowrap; flex-shrink: 0;
-    transition: color 0.15s, background 0.15s;
+  .conv-title-edit-btn {
+    background: none; border: none; padding: 3px; border-radius: 4px;
+    color: var(--text-4); cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center;
+    flex-shrink: 0; transition: color 0.15s, background 0.15s;
   }
-  .conv-inline-link:hover { color: var(--accent); background: var(--bg-hover); }
+  .conv-title-edit-btn:hover { color: var(--accent); background: var(--bg-hover); }
+  .conv-title-edit-btn svg { width: 12px; height: 12px; display: block; }
   .conv-meta {
     font-family: var(--font-mono); font-size: 11px; color: var(--text-2);
     padding-bottom: 6px; border-bottom: 1px solid var(--border-light);
@@ -1563,7 +1581,10 @@
     padding: 12px 14px;
   }
   .conv-details-popover[hidden] { display: none; }
-  .conv-details-popover .conv-detail { padding-top: 4px; word-break: break-all; }
+  .conv-details-popover .conv-detail { padding-top: 4px; }
+  .conv-detail-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+  .conv-detail-meta > span { white-space: nowrap; margin-right: 0; }
+  .conv-detail-path { margin-top: 4px; overflow-wrap: anywhere; }
   .conv-details-popover .conv-window-line { margin: 0 0 6px; }
   .conv-details-popover .conv-rewind { margin-top: 0; margin-bottom: 6px; }
   .conv-identity { display: flex; align-items: center; gap: 8px; margin-top: 5px; }
@@ -2003,8 +2024,11 @@
   .conv-main > .conv-body { flex: 1; min-width: 0; }
   .conv-rail { width: 224px; flex: none; overflow-y: auto; border-right: 1px solid var(--border); padding: 12px 10px 24px; font-size: 12px; background: var(--bg); }
   .conv-rail-title { font-weight: 600; color: var(--text-1); }
-  .conv-rail-sub { color: var(--text-3); margin: 2px 0 8px; line-height: 1.5; font-family: var(--font-mono); font-size: 10px; }
-  .conv-rail-copy-list { color: var(--accent); text-decoration: underline; cursor: pointer; }
+  .conv-rail-sub {
+    display: flex; flex-direction: column; align-items: flex-start; gap: 2px;
+    color: var(--text-3); margin: 2px 0 8px; line-height: 1.45; font-family: var(--font-mono); font-size: 10px;
+  }
+  .conv-rail-copy-list { color: var(--accent); text-decoration: underline; cursor: pointer; white-space: nowrap; }
   .conv-rail-file { display: block; width: 100%; text-align: left; background: var(--bg-card); border: 1px solid var(--border-light); border-radius: 6px; padding: 6px 8px; cursor: pointer; color: var(--text-1); font: inherit; }
   .conv-rail-file.unloaded { background: transparent; border-color: transparent; color: var(--text-2); }
   .conv-rail-file:hover { background: var(--bg-hover); }
@@ -2044,8 +2068,9 @@
   .conv-rewind-relation { color: var(--text-3); }
   .conv-rewind-current { color: var(--text-1); }
   /* Conversation records on a card: chrome, so mono and quiet (design-system §3). */
-  .card-records { font-family: var(--font-mono); font-size: 11px; color: var(--text-3); margin: 4px 0 0; }
-  .card-records summary { cursor: pointer; list-style: none; }
+  .card-records { font-family: var(--font-mono); font-size: 10px; color: var(--text-3); margin: 0; }
+  .card-records[open] { flex-basis: 100%; margin-top: 4px; }
+  .card-records summary { cursor: pointer; list-style: none; white-space: nowrap; }
   .card-records summary::-webkit-details-marker { display: none; }
   .card-records summary:hover { color: var(--accent); }
   .card-records-row { padding: 2px 0 2px 10px; overflow-wrap: anywhere; }
@@ -2054,15 +2079,15 @@
   .card-records-relation { color: var(--text-3); }
   .card-records-current { color: var(--text-1); }
   .card-lineage {
-    display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px;
-    margin: 0 0 6px; color: var(--text-3); font: 11px var(--font-mono);
+    display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px 8px;
+    margin: 0; color: var(--text-3); font: 10px var(--font-mono);
   }
   .card-branch-btn {
-    display: inline-flex; align-items: center; gap: 5px;
-    padding: 3px 8px; border: 1px solid var(--border); border-radius: var(--radius);
-    background: var(--bg); color: var(--text-1); font: inherit; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 1px 6px; border: 1px solid var(--border); border-radius: 5px;
+    background: var(--bg); color: var(--text-2); font: inherit; cursor: pointer;
   }
-  .card-branch-btn svg { width: 14px; height: 14px; }
+  .card-branch-btn svg { width: 12px; height: 12px; }
   .card-branch-btn:hover, .card-branch-btn:focus-visible { color: var(--accent); border-color: currentColor; }
   .card-lineage a { color: var(--text-2); text-decoration: underline; }
   .card-lineage a:hover { color: var(--accent); }
@@ -2071,6 +2096,7 @@
     border: 1px solid var(--border); border-radius: 12px; color: var(--text-1);
     background: var(--bg-card); box-shadow: var(--shadow-hover); overflow: auto;
   }
+  .branch-dialog:focus { outline: none; }
   .branch-dialog::backdrop { background: rgb(0 0 0 / .32); }
   .branch-dialog [hidden] { display: none; }
   .branch-head, .branch-subhead { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
@@ -2554,10 +2580,12 @@
   /* Single-column breakpoint: below this width, the two-column layout starves the right column (default 42.5%) down to ~340px,
      where the card footer row (sid+time+actions) and group-header buttons no longer fit and get clipped.
      960px guarantees the narrow column is ≥ ~370px in two-column mode; any narrower switches to single-column full width. */
-  @media (max-width: 1120px) {
-    .page-head { flex-wrap: wrap; padding: 10px 16px; }
-    .search-wrap { order: 3; flex: 1 1 100%; max-width: none; }
-    .head-right { margin-left: auto; }
+  /* Responsive header wrap so the search field never gets squeezed on laptop/split viewports */
+  @media (max-width: 1340px) {
+    .page-head { flex-wrap: wrap; row-gap: 8px; padding: 8px 16px; }
+    .search-wrap { order: 1; flex: 1 1 100%; max-width: none; min-width: 0; }
+    .head-left { order: 2; }
+    .head-right { order: 3; margin-left: auto; }
   }
   @media (max-width: 960px) {
     body:not(.standalone) { height: auto; min-height: 100vh; }
@@ -3332,7 +3360,7 @@ function renderWindowRail(win, data, stream) {
   const current = m.parts.length - 1;
   const from = stream ? Math.min(win.from ?? current, current) : null;
   const totalMsgs = m.totals ? ` · ${m.totals.user_turns} msgs` : '';
-  rail.innerHTML = `<div class="conv-rail-title">Files in this conversation</div><div class="conv-rail-sub">${m.parts.length} files${totalMsgs} · <a class="conv-rail-copy-list" role="button">Copy file list</a></div>` +
+  rail.innerHTML = `<div class="conv-rail-title">Files in this conversation</div><div class="conv-rail-sub"><span>${m.parts.length} files${totalMsgs}</span><a class="conv-rail-copy-list" role="button">Copy file list</a></div>` +
     m.parts.map((p, k) => `${k > 0 ? `<div class="conv-rail-seam">${escapeHtml(windowRailSeam(m.seams[k - 1]))}</div>` : ''}<button class="conv-rail-file${(stream ? k >= from : k === data.window.part - 1) ? '' : ' unloaded'}${!stream && k === data.window.part - 1 ? ' active' : ''}" data-rail-part="${k}" title="${escapeHtml(p.id)}"><div class="conv-rail-dates">${escapeHtml(windowDate(p.first_ts, false))} → ${escapeHtml(windowDate(p.last_ts, false))}${p.is_current ? ' · latest' : ''}</div><div class="conv-rail-count">${p.user_turns} user messages<span class="conv-rail-copy" data-rail-copy="${k}" title="Copy this file's path">copy path</span></div><div class="conv-rail-bar" style="width:${Math.max(6, Math.round(100 * p.user_turns / max))}%"></div></button>`).join('');
   rail.querySelector('.conv-rail-copy-list')?.addEventListener('click', (e) => {
     e.preventDefault();
@@ -4366,21 +4394,17 @@ function renderCard(m) {
   const archiveIcon = m.archived ? ICONS.unarchive : ICONS.archive;
   const starLabel = m.starred ? 'unstar' : 'star';
   const displayTitle = m.display_title || m.custom_title || '';
-  const titleBlock = displayTitle
-    ? `<div class="card-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</div>`
-    : '';
+  const projectLabel = cardProjectLabel(m.project_path);
+  const topTitleHtml = displayTitle
+    ? `<div class="card-title" title="${escapeHtml(displayTitle)}">${escapeHtml(displayTitle)}</div>${m.project_path ? `<span class="card-proj-inline" title="${escapeHtml(m.project_path)}">${escapeHtml(projectLabel)}</span>` : ''}`
+    : `<div class="card-title" title="${escapeHtml(m.project_path || '')}">${escapeHtml(projectLabel)}</div>`;
   const suspectedBadge = isSuspected(m)
-    ? `<div class="suspected-badge" title="Suspected because this session has one user turn">Suspected automated run · single-turn</div>`
+    ? `<span class="suspected-badge" title="Suspected because this session has one user turn">Single-turn</span>`
     : '';
-  // The project row: a readable name for where the session ran; the tooltip has the full path.
-  const pathrow = `<div class="card-pathrow">
-        <span class="card-wtpath" title="${escapeHtml(m.project_path || '')}">${escapeHtml(cardProjectLabel(m.project_path))}</span>
-      </div>`;
-  // Card top-right Files entry: recently modified files in this session's folder. It floats at
-  // the far right of the project row, which every card has; `.card-files-btn svg` sizes it 14×14.
+  // Inline Files button sits inside .card-actions right beside note/star/archive.
   const filesSvg = '<svg class="btn-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>';
-  const filesAbsBtn = m.project_path
-    ? `<button class="card-files-btn" data-act="files" data-tooltip="Recently modified files" aria-label="Files">${filesSvg}</button>`
+  const filesInlineBtn = m.project_path
+    ? `<button class="btn card-files-inline" data-act="files" data-tooltip="Recently modified files" aria-label="Files">${filesSvg}</button>`
     : '';
   const SRC_CHIP = {
     devin: ['DEV', 'source-devin', 'Devin Local'],
@@ -4425,27 +4449,32 @@ function renderCard(m) {
   return `
     <div class="card ${m.archived ? 'archived' : ''}${collapsed ? ' collapsed' : ''}" data-id="${escapeHtml(m.id)}" data-source="${m.source || 'claude'}" data-scope="${m.scope || 'recent'}">
       ${collapseBtn}
-      ${filesAbsBtn}
-      ${titleBlock}
-      ${suspectedBadge}
-      ${pathrow}
-      <div class="card-foot">
-        <span class="card-sid-wrap">
+      <div class="card-top">
+        <div class="card-top-main">
           ${sourceChip}
+          ${topTitleHtml}
+          ${suspectedBadge}
+        </div>
+        <div class="card-top-right">
+          <div class="card-actions">
+            ${filesInlineBtn}
+            <button class="btn" data-act="note" data-tooltip="Edit note" aria-label="Edit note">${ICONS.note}</button>
+            <button class="btn btn-star ${m.starred ? 'starred' : ''}" data-act="star" data-tooltip="${m.starred ? 'Unstar' : 'Star'}" aria-label="${m.starred ? 'Unstar' : 'Star'}">${ICONS.star}</button>
+            <button class="btn ${archiveClass}" data-act="archive" data-tooltip="${m.archived ? 'Unarchive' : 'Archive'}" aria-label="${m.archived ? 'Unarchive' : 'Archive'}">${archiveIcon}</button>
+          </div>
+          ${noteIndicator}
+          <span class="time-tag ${stopClass}${isFresh ? ' fresh' : ''}" title="${escapeHtml(activityISO(m))}${stopTitle ? ' · ' + escapeHtml(stopTitle) : ''}">${relTime(activityISO(m))}</span>
+        </div>
+      </div>
+      <div class="card-meta-row">
+        <span class="card-sid-wrap">
           <span class="card-sid" data-act="copy-id" title="${escapeHtml(m.id)}" data-tooltip="Click to copy session ID">${escapeHtml(shortId(m.id))}</span>
           <button class="sid-link-btn" data-act="copy-path" data-tooltip="${m.source === 'codex' ? 'Copy latest segment path' : isMultiRecord(m) ? `Copy file list (${conversationRecords(m).length} files)` : 'Copy source reference'}" aria-label="${m.source === 'codex' ? 'Copy latest segment path' : isMultiRecord(m) ? 'Copy file list' : 'Copy source reference'}">${ICONS.link}</button>
           <button class="sid-link-btn" data-act="copy-link" data-tooltip="Copy shareable link" aria-label="Copy shareable link">${ICONS.share}</button>
         </span>
-        <span class="time-tag ${stopClass}${isFresh ? ' fresh' : ''}" title="${escapeHtml(activityISO(m))}${stopTitle ? ' · ' + escapeHtml(stopTitle) : ''}">${relTime(activityISO(m))}</span>
-        ${noteIndicator}
-        <div class="card-actions">
-          <button class="btn" data-act="note" data-tooltip="Edit note" aria-label="Edit note">${ICONS.note}</button>
-          <button class="btn btn-star ${m.starred ? 'starred' : ''}" data-act="star" data-tooltip="${m.starred ? 'Unstar' : 'Star'}" aria-label="${m.starred ? 'Unstar' : 'Star'}">${ICONS.star}</button>
-          <button class="btn ${archiveClass}" data-act="archive" data-tooltip="${m.archived ? 'Unarchive' : 'Archive'}" aria-label="${m.archived ? 'Unarchive' : 'Archive'}">${archiveIcon}</button>
-        </div>
+        ${lineageBlock}
+        ${recordsBlock}
       </div>
-      ${lineageBlock}
-      ${recordsBlock}
       ${matchBlock}
       ${msgsBlock}
       ${noteBlock}
@@ -4810,8 +4839,10 @@ async function openBranchTree(id) {
   });
   panel.addEventListener('close', () => { controller.abort(); panel.remove(); }, {once:true});
   $('.branch-close').onclick = () => panel.close();
+  panel.tabIndex = -1;
   document.body.append(panel);
   panel.showModal();
+  panel.focus({preventScroll: true});
 
   let family;
   try {
@@ -5684,12 +5715,18 @@ function renderConv(data, meta) {
   const titleOverride = stateMeta?.title_override ?? data.title_override ?? '';
   const sourceTitle = data.custom_title || meta?.custom_title || '';
   const headTitle = titleOverride || sourceTitle || data.project_path || data.id;
+  const shortProject = (typeof cardProjectLabel === 'function' && data.project_path)
+    ? cardProjectLabel(data.project_path) : data.project_path;
   const subtitleParts = [];
   if (titleOverride && sourceTitle) subtitleParts.push(`Source: ${sourceTitle}`);
-  if ((titleOverride || sourceTitle) && data.project_path) subtitleParts.push(data.project_path);
+  if ((titleOverride || sourceTitle) && shortProject) subtitleParts.push(shortProject);
+  const subtitleTooltipParts = [];
+  if (titleOverride && sourceTitle) subtitleTooltipParts.push(`Source: ${sourceTitle}`);
+  if ((titleOverride || sourceTitle) && data.project_path) subtitleTooltipParts.push(data.project_path);
   const subtitle = subtitleParts.join(' · ');
+  const subtitleTooltip = subtitleTooltipParts.join(' · ');
   const subtitleHtml = subtitle
-    ? `<span class="conv-subtitle" title="${escapeHtml(subtitle)}">${escapeHtml(subtitle)}</span>`
+    ? `<span class="conv-subtitle" title="${escapeHtml(subtitleTooltip)}">${escapeHtml(subtitle)}</span>`
     : '';
   const humanIdentityHtml = userCount === 1
     ? `<span class="conv-identity-label">${humanConfirmed ? 'Human-confirmed · single-turn' : 'Suspected automated run · single-turn'}</span><button type="button" id="conv-human">${humanConfirmed ? 'Undo' : 'I participated in this Session'}</button>`
@@ -5700,7 +5737,8 @@ function renderConv(data, meta) {
   const titleSourceHtml = titleOverride && titleSourceId && titleSourceId !== data.id
     ? `<span class="conv-identity-label" title="${escapeHtml(titleSourceId)}">Title set on an earlier record</span>`
     : '';
-  const titleEditBtnHtml = `<button type="button" class="conv-inline-link" id="conv-title-edit">${titleOverride ? 'Edit personal title' : 'Add personal title'}</button>`;
+  const titleEditLabel = titleOverride ? 'Edit personal title' : 'Add personal title';
+  const titleEditBtnHtml = `<button type="button" class="conv-title-edit-btn" id="conv-title-edit" data-tooltip="${titleEditLabel}" aria-label="${titleEditLabel}">${ICONS.note || ''}</button>`;
   const identityNoticesHtml = (humanIdentityHtml || titleSourceHtml)
     ? `<div class="conv-identity">${humanIdentityHtml}${titleSourceHtml}</div>`
     : '';
@@ -5809,10 +5847,12 @@ function renderConv(data, meta) {
     : (win && !winStream && sameFileHistory ? `<div class="conv-rewind">${sameFileHistory}</div>` : '');
   const detailHtml = `
     <div class="conv-detail">
-      <span class="conv-sid-wrap"><span class="conv-copy-id" data-copy-id="${escapeHtml(data.id)}" data-tooltip="Click to copy session ID">${escapeHtml(data.id)}</span>${pathBtnHtml}</span>
-      ${sizeKB ? `<span>${sizeKB}</span>` : ''}
-      ${meta ? `<span>${escapeHtml(fmtAbsTime(activityISO(meta)))}</span>` : ''}
-      ${sourcePath ? `<div style="margin-top:2px">${sourceVal === 'codex' ? 'Latest segment: ' : ''}${escapeHtml(sourcePath)}</div>` : ''}
+      <div class="conv-detail-meta">
+        <span class="conv-sid-wrap"><span class="conv-copy-id" data-copy-id="${escapeHtml(data.id)}" data-tooltip="Click to copy session ID">${escapeHtml(data.id)}</span>${pathBtnHtml}</span>
+        ${sizeKB ? `<span>${sizeKB}</span>` : ''}
+        ${meta ? `<span>${escapeHtml(fmtAbsTime(activityISO(meta)))}</span>` : ''}
+      </div>
+      ${sourcePath ? `<div class="conv-detail-path">${sourceVal === 'codex' ? 'Latest segment: ' : ''}${escapeHtml(sourcePath)}</div>` : ''}
       ${sourceFilesHtml}
     </div>`;
   const detailsMenuHtml = `<div class="conv-details-wrap">
