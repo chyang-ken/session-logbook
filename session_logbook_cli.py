@@ -27,6 +27,7 @@ from sources import handoff, markdown_plain, search_engine, search_text
 from sources import antigravity as ag_source
 from sources.claude_text import matches_project_id, project_message_ids
 from sources import codex as codex_source
+from sources import devin as dashboard_only_source
 from sources import kimi as kimi_source
 from sources import pi as pi_source
 from sources import transcript_io
@@ -68,8 +69,32 @@ def _under(path: Path, root: Path) -> bool:
         return False
 
 
+def _dashboard_only(path: Path) -> bool:
+    """Whether a path belongs to the dashboard-only source: its database, a reference into it,
+    or anything else under its data root, wherever that root was configured to live."""
+    return (dashboard_only_source.is_devin_path(path)
+            or _under(path, dashboard_only_source.DEVIN_ROOT))
+
+
+def _find_record(target: str) -> Optional[Path]:
+    """The dashboard's id lookup, minus the source the CLI does not reach.
+
+    Ids in that source's namespace are never looked up at all, so its database is never
+    opened and its failures cannot surface here; any other hit that resolves into it (a
+    conversation id, a cached alias) is treated as no hit.
+    """
+    if target.startswith("devin:"):
+        return None
+    path = server._find_jsonl(target)
+    if path is not None and _dashboard_only(path):
+        return None
+    return path
+
+
 def detect_source(path: Path) -> Optional[str]:
     """Identify a supported transcript by root first, then by its first records."""
+    if _dashboard_only(path):
+        return None
     if codex_source.is_codex_path(path):
         return "codex"
     if kimi_source.is_kimi_path(path):
@@ -449,7 +474,7 @@ def search_sessions(
     }
     local_title_paths = set()
     for session_id in local_title_ids:
-        path = server._find_jsonl(session_id)
+        path = _find_record(session_id)
         if path is not None:
             local_title_paths.add(str(path))
 
@@ -844,15 +869,13 @@ def resolve_target(
             return owner
 
     namespace, _, suffix = target.partition("_")
-    # "devin:" stays a namespace here although the CLI does not read that source: such an id
-    # is answered "no session owns it", never resolved to a session that merely quotes it.
-    named_id = target.startswith("devin:") or (
+    if target.startswith("devin:"):
+        # An id in the dashboard-only source's namespace gets the answer an unknown search
+        # gets, word for word, without searching: never a session that merely quotes it.
+        raise SessionNotFound(f"no session matches {target!r}")
+    named_id = (
         namespace in {"session", "local"} and len(suffix) == len(UUID_PATTERN) and _uuid_target(suffix))
-    direct = server._find_jsonl(target)
-    if direct is not None and detect_source(direct) not in SUPPORTED_SOURCES:
-        # The dashboard's lookup also knows its people-only source; from here such an id is
-        # simply unknown, answered below exactly as any other unknown target.
-        direct = None
+    direct = _find_record(target)
     if direct is not None:
         item = session_metadata(direct)
         if named_id and item["id"] != target and server.conversation_index().get(target) != item["id"]:

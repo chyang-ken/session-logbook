@@ -14,10 +14,15 @@ source as if it did not exist:
 - Discovery never yields its sessions: `iter_session_paths` does not enumerate them, so
   `search`, `recent` and UUID lookup cannot return one, and `detect_source` does not
   recognise its source references.
-- A lookup that reaches one through the dashboard's shared index (`server._find_jsonl`, which
-  also resolves conversation ids and title overrides) is discarded, and the target gets the
-  answer any unknown target gets. A `devin:<id>` target stays a namespaced id, so it is never
-  resolved to some other session that happens to quote the string.
+- Ids are looked up through `_find_record`, a wrapper of the dashboard's shared index
+  (`server._find_jsonl`, which also resolves conversation ids and title overrides). It never
+  passes a `devin:<id>` on, so the CLI never opens the database and none of its failures can
+  surface, and it discards any other hit that resolves into the source. A `devin:<id>` target
+  gets, word for word, the answer an unknown search term gets (`no session matches ...`),
+  without a search, so it is never resolved to a session that merely quotes the string.
+- `detect_source` refuses anything under the source's data root, wherever that root is
+  configured, so a database placed inside another source's root is not taken for a
+  transcript of that source.
 - No help text, error message, Skill description or packaged Skill text names the source.
   `locate`, `context`, `follow`, `status`, `observe` and `evidence` all resolve through the
   same gate, so none of them can render or describe such a session.
@@ -41,11 +46,26 @@ dashboard path stay as they were.
   error messages naming the source, and a single missed command would leak it. Gating at the
   CLI's two entry points (enumeration and target resolution) covers every command at once.
 
+## Review follow-up (same day)
+
+An independent review (another model family, given the goal and the diff only) reproduced
+three ways the first version still showed the source: a `devin:` id answered `no session owns`
+where any other unknown prefix answered `no session matches`; the shared lookup opened the
+database for such an id, so a broken database surfaced its own error and a stored title for
+one of its sessions broke an ordinary search; and with the data root configured inside the
+Claude projects directory, the database file was read as a Claude transcript by `evidence`.
+All three are fixed as above, each with a test that fails on the first version. A fourth
+observation, that `--cursor-source-path` reports differently for an existing and a missing
+file, holds for any file on disk and names no source, so it is left as is.
+
 ## Evidence
 
 - `tests/test_devin_source.py`: `test_agent_cli_never_reaches_this_source`,
   `test_agent_cli_help_and_errors_never_name_this_source` (every subcommand's help, the
-  `--source devin` refusal, `locate` by id and by source reference) and
+  `--source devin` refusal, `locate` by id and by source reference),
+  `test_its_ids_get_word_for_word_the_unknown_target_answer`,
+  `test_a_broken_database_is_never_opened_by_the_cli`,
+  `test_data_root_inside_another_sources_root_is_still_unreachable` and
   `test_dashboard_still_lists_and_reads_this_source`, plus the existing HTTP reader tests.
 - `tests/test_search_contract.py`: the CLI answers every query in the contract table with
   the dashboard's sessions minus Devin Local's, and the dashboard still finds the Devin row.
