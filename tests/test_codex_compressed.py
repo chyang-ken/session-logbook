@@ -134,7 +134,7 @@ class CompressedCodexSessionTests(unittest.TestCase):
             mock.patch.object(codex_source, "CODEX_ARCHIVED_ROOT", root / "codex-archive"),
             mock.patch.object(codex_source, "SESSION_INDEX_PATH", root / "codex-index.jsonl"),
             mock.patch.object(codex_source, "_INDEX_CACHE", {"mtime_ns": None, "data": {}}),
-            mock.patch.object(cli.devin_source, "DEVIN_ROOT", root / "devin"),
+            mock.patch.object(server.devin_source, "DEVIN_ROOT", root / "devin"),
             mock.patch.object(cli.pi_source, "PI_SESSIONS_ROOT", root / "no-pi"),
             mock.patch.object(cli.ag_source, "AG_BRAIN", root / "no-ag"),
             mock.patch.object(cli.ag_source, "AG_SUMMARIES", root / "no-summaries.pb"),

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Read-only command-line access to local Claude Code, Codex, Kimi Code, Antigravity, Devin Local, and Pi sessions.
+"""Read-only command-line access to local Claude Code, Codex, Kimi Code, Antigravity, and Pi sessions.
 
 This is the stable Agent-facing surface for Session Logbook. It reuses the
 dashboard's source adapters and anchored renderer, but does not require the web
@@ -27,13 +27,16 @@ from sources import handoff, markdown_plain, search_engine, search_text
 from sources import antigravity as ag_source
 from sources.claude_text import matches_project_id, project_message_ids
 from sources import codex as codex_source
-from sources import devin as devin_source
 from sources import kimi as kimi_source
 from sources import pi as pi_source
 from sources import transcript_io
 
 
-SUPPORTED_SOURCES = ("claude", "codex", "kimi", "antigravity", "devin", "pi")
+# The sources an Agent can reach through this CLI. The dashboard reads one more (Devin
+# Local), on purpose for people only: the CLI never lists, finds, resolves or names it, and
+# an explicit id or path for it gets the same answer as any unknown target. See
+# docs/decisions/2026-12-21-devin-dashboard-only.md.
+SUPPORTED_SOURCES = ("claude", "codex", "kimi", "antigravity", "pi")
 # A rendered line's own anchor is always at its start, on its own or behind the user-turn
 # banner. Matching `[L#]` anywhere instead would let message text decide where a cursor
 # lands: User and Assistant messages are preserved in full, so one that quotes an anchor
@@ -67,8 +70,6 @@ def _under(path: Path, root: Path) -> bool:
 
 def detect_source(path: Path) -> Optional[str]:
     """Identify a supported transcript by root first, then by its first records."""
-    if devin_source.is_devin_path(path):
-        return "devin"
     if codex_source.is_codex_path(path):
         return "codex"
     if kimi_source.is_kimi_path(path):
@@ -146,11 +147,6 @@ def session_metadata(path: Path, cached: Optional[dict] = None) -> dict:
 
     if cached is not None and source in _CACHED_METADATA_SOURCES:
         meta = cached
-    elif source == "devin":
-        try:
-            meta = devin_source.extract_metadata(path)
-        except (ValueError, OSError, sqlite3.Error) as exc:
-            raise SessionLookupError(str(exc)) from exc
     elif source == "codex":
         meta = codex_source.extract_metadata(path)
     elif source == "kimi":
@@ -195,14 +191,6 @@ def iter_session_paths(
 
     if source in (None, "antigravity"):
         yield from ag_source.scan_sessions()
-
-    if source in (None, "devin"):
-        try:
-            yield from devin_source.scan_sessions()
-        except (OSError, ValueError, sqlite3.Error) as exc:
-            if source == "devin":
-                raise SessionLookupError("Devin database unavailable") from exc
-            print("[warn] Devin database unavailable; searching other sources", file=sys.stderr)
 
     if source in (None, "codex"):
         for root in (codex_source.CODEX_ROOT, codex_source.CODEX_ARCHIVED_ROOT):
@@ -271,7 +259,7 @@ def _cli_snippet(source):
         excerpt = re.sub(r"\s+", " ", shown[start:end]).strip()
         return [{
             "role": message.role, "line": message.line, "source_path": message.path,
-            "anchor_kind": "N" if source == "devin" else "L",
+            "anchor_kind": "L",
             "text": ("…" if start else "") + excerpt + ("…" if end < len(shown) else ""),
         }]
     return snippet
@@ -339,9 +327,9 @@ def _project_id_terms(path: Path, terms: list[str]) -> set:
 # Sources whose scan-cache entry is stamped by the file's own mtime and size, so a current
 # entry is what a fresh read would produce. A Claude project path also draws on the cwd
 # history kept in that same cache, which search loads before reading anything, so both
-# answers use the same history. Antigravity and Devin entries are stamped by fingerprints
-# instead, and a Kimi session's folder is read from a separate state.json, so those three
-# are always read fresh.
+# answers use the same history. Antigravity entries are stamped by fingerprints instead,
+# and a Kimi session's folder is read from a separate state.json, so those are always read
+# fresh.
 _SCAN_STAMPED_SOURCES = ("claude", "codex", "pi")
 # Of those, the ones whose whole metadata comes from the file alone, so a current entry can
 # replace extraction. A Codex title can come from the separate session roster, so Codex is
@@ -480,7 +468,7 @@ def search_sessions(
     continuation_set = set(continuations)  # asked once per candidate path
     for path in paths:
         inherited = path in continuation_set
-        if (not inherited and not devin_source.is_devin_path(path)
+        if (not inherited
                 and prefiltered is not None
                 and str(path) not in prefiltered
                 and str(path) not in title_prefiltered
@@ -843,9 +831,6 @@ def resolve_target(
     include_subagents: bool = False,
 ) -> Path:
     candidate = Path(target).expanduser()
-    if devin_source.is_devin_path(candidate):
-        session_metadata(candidate)
-        return candidate.resolve()
     if candidate.is_file():
         session_metadata(candidate)
         return candidate.resolve()
@@ -859,9 +844,15 @@ def resolve_target(
             return owner
 
     namespace, _, suffix = target.partition("_")
+    # "devin:" stays a namespace here although the CLI does not read that source: such an id
+    # is answered "no session owns it", never resolved to a session that merely quotes it.
     named_id = target.startswith("devin:") or (
         namespace in {"session", "local"} and len(suffix) == len(UUID_PATTERN) and _uuid_target(suffix))
     direct = server._find_jsonl(target)
+    if direct is not None and detect_source(direct) not in SUPPORTED_SOURCES:
+        # The dashboard's lookup also knows its people-only source; from here such an id is
+        # simply unknown, answered below exactly as any other unknown target.
+        direct = None
     if direct is not None:
         item = session_metadata(direct)
         if named_id and item["id"] != target and server.conversation_index().get(target) != item["id"]:
@@ -1120,9 +1111,6 @@ def render_context(path: Path, after_line: int = 0, historical_terminal: bool = 
     if item["source"] == "codex":
         return _codex_context(path, after_line, cursor_source_path, historical_terminal,
                               first_turn=first_turn, last_turns=last_turns)
-    if item["source"] == "devin":
-        return devin_source.render_context(path, int(after_line),
-                                           first_turn=first_turn, last_turns=last_turns)
     input_cursor = after_line
     changed = False
     after_line = int(after_line)
@@ -1310,11 +1298,6 @@ def render_window_context(target: str, first_turn=None, last_turns=None) -> str:
 
 
 def read_evidence(path: Path, line: int, context: int = 1, max_chars: int = 12_000) -> str:
-    if devin_source.is_devin_path(path):
-        try:
-            return devin_source.read_evidence(path, line, context, max_chars)
-        except (ValueError, OSError, sqlite3.Error) as exc:
-            raise SessionLookupError(str(exc)) from exc
     if line < 1:
         raise SessionLookupError("line must be at least 1")
     start = max(1, line - max(0, context))
@@ -1354,12 +1337,6 @@ def status_for(path: Path) -> dict:
     from sources import runtime_events
     item = session_metadata(path)
     facts = conversation_facts(item)
-    if item["source"] == "devin":
-        _, chain = devin_source.read_session(path)
-        return {**item, **facts, "total_nodes": len(chain), "anchor_kind": "N",
-                "next_cursor": f"N{chain[-1]['row_id'] if chain else 0}",
-                "follow_mode": "full-snapshot", "liveness": "unknown",
-                "explicit_terminal": "unknown"}
     total_lines = _line_count(path)
     return {
         "id": item.get("id"),
@@ -1482,7 +1459,7 @@ def build_parser():
     _add_target_filters(follow)
     follow.add_argument(
         "--cursor-line", "--after-line", dest="after_line", required=True,
-        help="numeric NEXT_CURSOR line or Codex SOURCE_CURSOR token; Devin returns a full snapshot",
+        help="numeric NEXT_CURSOR line or Codex SOURCE_CURSOR token",
     )
 
     follow.add_argument("--cursor-source-path", metavar="PATH",
@@ -1517,10 +1494,10 @@ def build_parser():
                          help="return verified Claude conversation changes and removed line anchors; "
                               "otherwise retain the full-branch fallback")
 
-    evidence = sub.add_parser("evidence", help="read source lines or Devin database nodes around an anchor")
+    evidence = sub.add_parser("evidence", help="read source lines around an anchor")
     _add_target_filters(evidence)
     evidence.add_argument("--line", type=int, required=True, metavar="N",
-                          help="the [L#] source line, or Devin [N#] node, to read around")
+                          help="the [L#] source line to read around")
     evidence.add_argument("--context", type=int, default=1, metavar="N",
                           help="raw lines to include on each side of the anchor")
     evidence.add_argument("--max-chars", type=int, default=12_000, metavar="N",

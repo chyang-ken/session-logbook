@@ -2,7 +2,7 @@
 name: session-logbook
 description: >
   Read-only handler for local Agent session records across Claude Code (including Claude Projects),
-  Codex, Kimi Code, Antigravity, Devin Local, and Pi. Trigger whenever the target is a local
+  Codex, Kimi Code, Antigravity, and Pi. Trigger whenever the target is a local
   session or its raw log—regardless of what the user wants to do with it (summarize, review,
   inspect, search, follow, trace, or hand off)—including session file paths
   (`.codex/sessions/.../rollout-*.jsonl`, `.claude/projects/.../*.jsonl`,
@@ -157,7 +157,7 @@ python3 scripts/session_logbook.py recent --since 6h --by user
 python3 scripts/session_logbook.py search 'payment retry' --role user --project my-app
 ```
 
-Useful `search` and `recent` filters are `--source claude|codex|kimi|antigravity|devin|pi`,
+Useful `search` and `recent` filters are `--source claude|codex|kimi|antigravity|pi`,
 `--project <substring>`, `--since 7d`, `--since 6h` or an ISO date, and `--include-subagents`.
 
 ## Claude Projects: complete reading
@@ -246,14 +246,6 @@ notifications, errors and compaction summaries are not indexed at all. `search -
 matches only words the person typed: the `[image]` placeholder that stands for a pasted
 picture in a transcript is not one of them.
 
-## Devin Local anchors
-
-Devin uses `[N#]` database row IDs. Pass the numeric part to `evidence --line` or
-`follow --cursor-line`. Unlike JSONL follow, Devin follow returns the complete
-selected chain because edits and compaction can replace earlier messages. Compare
-the new snapshot with the previous one, including removed or changed nodes.
-Source references identify a database session and are not physical transcript files.
-
 ## Antigravity in-file rewinds
 
 An Antigravity rewind never leaves the transcript file. The client re-opens an earlier step
@@ -288,7 +280,7 @@ original row, including an abandoned branch.
   visible. Expand any hidden detail by source line with `evidence`.
 - If a query returns several candidates, do not silently pick one. Use recent message snippets,
   project, source, and time to identify the intended Session.
-- Never write to source transcripts or databases. Resume or message a Session only when the user separately
+- Never write to source transcripts or any other client data. Resume or message a Session only when the user separately
   requests that external action.
 
 ## Claude follow: full branch by default, delta on request

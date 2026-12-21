@@ -256,13 +256,23 @@ class _SliceAcrossSources(unittest.TestCase):
                 "antigravity": self.antigravity, "pi": self.pi, "devin": self.devin}
 
 
+def render(target, after_line=0, first_turn=None, last_turns=None):
+    """The anchored rendering a target's reader gets. Devin Local is a dashboard-only source,
+    so its slice is exercised through its own adapter, the one the dashboard renders with."""
+    if devin_source.is_devin_path(target):
+        return devin_source.render_context(target, after_line, first_turn=first_turn,
+                                           last_turns=last_turns)
+    return cli.render_context(target, after_line=after_line, first_turn=first_turn,
+                              last_turns=last_turns)
+
+
 class SliceAcrossSourcesTests(_SliceAcrossSources):
     def test_every_source_keeps_only_the_last_turn_when_asked(self):
         for name, target in self.targets().items():
             with self.subTest(source=name):
-                full = cli.render_context(target)
+                full = render(target)
                 total = at.turn_anchors(full)[-1][0]
-                sliced = cli.render_context(target, last_turns=1)
+                sliced = render(target, last_turns=1)
                 self.assertIn(f"# TURN_SLICE: U{total}-U{total} (1 of", sliced)
                 kept = at.turn_anchors(sliced.split("# TURN_SLICE")[0] + sliced.split("\n\n", 1)[-1])
                 self.assertEqual([number for number, _ in at.turn_anchors(sliced)], [total])
@@ -271,7 +281,7 @@ class SliceAcrossSourcesTests(_SliceAcrossSources):
     def test_a_slice_keeps_the_header_that_says_it_is_one(self):
         for name, target in self.targets().items():
             with self.subTest(source=name):
-                sliced = cli.render_context(target, last_turns=1)
+                sliced = render(target, last_turns=1)
                 self.assertIn("# SESSION_ID:", sliced)
                 self.assertIn("# NEXT_CURSOR:", sliced)
                 self.assertIn("# TURN_SLICE:", sliced)
@@ -282,21 +292,21 @@ class SliceAcrossSourcesTests(_SliceAcrossSources):
             with self.subTest(source=name):
                 def cursor(text):
                     return [line for line in text.splitlines() if line.startswith("# NEXT_CURSOR:")]
-                self.assertEqual(cursor(cli.render_context(target)),
-                                 cursor(cli.render_context(target, last_turns=1)))
+                self.assertEqual(cursor(render(target)),
+                                 cursor(render(target, last_turns=1)))
 
     def test_an_out_of_range_turn_is_refused_on_every_source(self):
         for name, target in self.targets().items():
             with self.subTest(source=name):
                 with self.assertRaises(ValueError):
-                    cli.render_context(target, first_turn=999)
+                    render(target, first_turn=999)
 
     def test_from_turn_and_last_turns_agree_on_every_source(self):
         for name, target in self.targets().items():
             with self.subTest(source=name):
-                total = at.turn_anchors(cli.render_context(target))[-1][0]
-                self.assertEqual(cli.render_context(target, first_turn=total),
-                                 cli.render_context(target, last_turns=1))
+                total = at.turn_anchors(render(target))[-1][0]
+                self.assertEqual(render(target, first_turn=total),
+                                 render(target, last_turns=1))
 
 
 class TurnSliceCommandTests(_SliceAcrossSources):

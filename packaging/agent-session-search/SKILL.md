@@ -2,7 +2,7 @@
 name: agent-session-search
 description: >
   Self-contained read-only handler for local Agent session records across Claude Code (including
-  Claude Projects), Codex, Kimi Code, Antigravity, Devin Local, and Pi. Trigger whenever the
+  Claude Projects), Codex, Kimi Code, Antigravity, and Pi. Trigger whenever the
   target is a local session or its raw log—regardless of what the user wants to do with it
   (summarize, review, inspect, search, follow, trace, or hand off)—including session file paths
   (`.codex/sessions/.../rollout-*.jsonl`, `.claude/projects/.../*.jsonl`,
@@ -64,7 +64,7 @@ python3 scripts/session_logbook.py <command> ...
 - **Runtime state (Codex, Claude, Kimi, Pi):** `observe <target>`. A quiet log is not proof
   that an agent is alive or finished.
 
-Useful filters for `search` and `recent`: `--source claude|codex|kimi|antigravity|devin|pi`,
+Useful filters for `search` and `recent`: `--source claude|codex|kimi|antigravity|pi`,
 `--project <substring>`, `--since 7d|6h|<ISO date>`, `--role user|any` (search only),
 `--include-subagents`. Every command has `--help`.
 

@@ -45,9 +45,6 @@ event: user | assistant | tool_call | tool_result | qa | subagent |
 | Kimi Code | `$KIMI_CODE_HOME/sessions/*/*/agents/main/wire.jsonl`, default `~/.kimi-code` |
 | Antigravity | `~/.gemini/antigravity/brain/<conversation-id>/.system_generated/logs/transcript.jsonl` |
 
-Devin Local is outside this JSONL contract; its authoritative evidence coordinates are rows
-in its selected SQLite chain.
-
 ## Claude Code fields and patterns
 
 - The top-level filename stem is the session ID. Files under

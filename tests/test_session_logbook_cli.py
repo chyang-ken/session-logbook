@@ -152,7 +152,7 @@ class SessionLogbookCliTests(unittest.TestCase):
             mock.patch.object(codex_source, "CODEX_ARCHIVED_ROOT", self.codex_archived),
             mock.patch.object(codex_source, "SESSION_INDEX_PATH", self.codex_index),
             mock.patch.object(codex_source, "_INDEX_CACHE", {"mtime_ns": None, "data": {}}),
-            mock.patch.object(cli.devin_source, "DEVIN_ROOT", self.devin_root),
+            mock.patch.object(server.devin_source, "DEVIN_ROOT", self.devin_root),
             mock.patch.object(cli.pi_source, "PI_SESSIONS_ROOT", root / "no-pi"),
             mock.patch.object(cli.ag_source, "AG_BRAIN", self.ag_root),
             mock.patch.object(cli.ag_source, "AG_SUMMARIES", root / "no-summaries.pb"),

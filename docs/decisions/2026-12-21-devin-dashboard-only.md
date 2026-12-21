@@ -1,0 +1,53 @@
+# Devin Local is a dashboard-only source
+
+**Date:** 2026-12-21
+
+## Decision
+
+Devin Local sessions stay visible to people in the dashboard and leave the Agent-facing
+surface entirely. The dashboard keeps listing, searching, reading and exporting them exactly
+as before. The Agent CLI (`session_logbook_cli.py`) and every Skill built on it treat the
+source as if it did not exist:
+
+- `SUPPORTED_SOURCES` no longer contains it, so `--source` does not offer it and an attempt
+  to pass it fails as an ordinary invalid choice.
+- Discovery never yields its sessions: `iter_session_paths` does not enumerate them, so
+  `search`, `recent` and UUID lookup cannot return one, and `detect_source` does not
+  recognise its source references.
+- A lookup that reaches one through the dashboard's shared index (`server._find_jsonl`, which
+  also resolves conversation ids and title overrides) is discarded, and the target gets the
+  answer any unknown target gets. A `devin:<id>` target stays a namespaced id, so it is never
+  resolved to some other session that happens to quote the string.
+- No help text, error message, Skill description or packaged Skill text names the source.
+  `locate`, `context`, `follow`, `status`, `observe` and `evidence` all resolve through the
+  same gate, so none of them can render or describe such a session.
+
+## Rationale
+
+The maintainer wants Agents that use Session Logbook to work only with the other sources,
+while people keep reading Devin Local sessions on the dashboard. "Hidden from Agents" is
+judged from a consumer's point of view: what an Agent sees while using the Skill and the CLI.
+Reading the repository's code is out of scope, so the adapter (`sources/devin.py`) and the
+dashboard path stay as they were.
+
+## Alternatives and why rejected
+
+- **A configuration switch.** One more setting for a single local decision, and a default
+  that would have to be chosen for everyone anyway. Rejected; the CLI simply does not carry
+  the source.
+- **Removing the adapter.** Would also take the sessions off the dashboard, which is the
+  part that must stay.
+- **Filtering only the output.** A filter on results leaves help text, `--source` choices and
+  error messages naming the source, and a single missed command would leak it. Gating at the
+  CLI's two entry points (enumeration and target resolution) covers every command at once.
+
+## Evidence
+
+- `tests/test_devin_source.py`: `test_agent_cli_never_reaches_this_source`,
+  `test_agent_cli_help_and_errors_never_name_this_source` (every subcommand's help, the
+  `--source devin` refusal, `locate` by id and by source reference) and
+  `test_dashboard_still_lists_and_reads_this_source`, plus the existing HTTP reader tests.
+- `tests/test_search_contract.py`: the CLI answers every query in the contract table with
+  the dashboard's sessions minus Devin Local's, and the dashboard still finds the Devin row.
+- `tests/test_turn_slice.py`: turn slicing for Devin Local is exercised through its adapter,
+  the renderer the dashboard's anchored export uses.

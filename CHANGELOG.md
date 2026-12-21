@@ -6,6 +6,9 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- Devin Local is now a dashboard-only source. The dashboard still lists, searches and reads its sessions; the Agent CLI and the Session Logbook Skill no longer do. `--source` no longer offers it, `search`, `recent` and ID lookup never return one of its sessions, and its id or source reference gets the ordinary not-found answer. The Skill and the packaged `agent-session-search` Skill no longer describe it. See `docs/decisions/2026-12-21-devin-dashboard-only.md`.
+
 ### Fixed
 - Read Codex sessions that Codex compressed to `.jsonl.zst`. Codex compresses a rollout once it has finished writing it, including threads its app still shows as open; Logbook looked only for `.jsonl` files, so those sessions (about 8,000 of 8,250 rollouts on one machine) were missing from the dashboard, from search and from every lookup by id, and the Agent CLI refused them as "ownership unverified". They now read exactly like the plain file they were: the id comes from the decompressed session_meta, `[L#]` anchors and cursors count lines of the decompressed content (a cursor taken before compression still resumes), and source files are never written. Decompression uses the system's zstd library, Python 3.14's `compression.zstd` or the `zstd` command, with no new dependency. Agent CLI search takes the same time as before while covering the added sessions. See `docs/decisions/2026-12-20-compressed-codex-rollouts.md`.
 

@@ -174,11 +174,11 @@ Session Logbook is."
 
 Devin Local uses its selected SQLite message chain as the original evidence.
 `[N#]` addresses `message_nodes.row_id` within the identified session; it never
-pretends that a generated transcript line is an original source line. Context and
-HTTP anchored export share the Devin renderer. Follow returns the full current
-chain because edits and compaction can replace prior nodes. Evidence can still
-expand an old node belonging to that session. See
+pretends that a generated transcript line is an original source line. The dashboard
+reader and HTTP anchored export share the Devin renderer. See
 [the Devin Local decision](decisions/2026-09-08-devin-local.md).
+Devin Local is a dashboard-only source: the Agent CLI and Skill do not reach it
+([2026-12-21](decisions/2026-12-21-devin-dashboard-only.md)).
 
 
 ## Session selection is shared metadata

@@ -1,5 +1,8 @@
 # Read Devin Local directly from SQLite
 
+> Since 2026-12-21 the Agent CLI and Skill no longer reach this source; the dashboard
+> still reads it as described here. See [2026-12-21-devin-dashboard-only.md](2026-12-21-devin-dashboard-only.md).
+
 ## Decision
 
 Support Devin Local, excluding legacy Cascade and cloud sessions. The user explicitly
