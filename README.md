@@ -58,12 +58,10 @@ The selected message chain is shown; hidden sessions and abandoned retry branche
 are excluded. A broken or unsupported chain is reported rather than blended with
 other branches. IDs are prefixed with `devin:` to avoid collisions with other sources.
 
-For Agent access, use `--source devin`. Devin anchors are `[N#]` database row IDs,
-not JSONL line numbers. `evidence --line 42` expands `[N42]`. `follow --cursor-line 42`
-returns a **full current snapshot**, because editing or compaction can replace
-messages before that cursor. Compare node IDs and content; do not treat it as an
-append-only delta. Copied source references have the form
-`<sessions.db>/<encoded-session-id>` and are accepted by the CLI; they are not files.
+Devin Local is a dashboard-only source: people see and read its sessions in the
+dashboard, while the Agent CLI and the Session Logbook Skill neither list, search nor
+read them. Anchors in the dashboard's anchored export are `[N#]` database row IDs,
+not JSONL line numbers. See `docs/decisions/2026-12-21-devin-dashboard-only.md`.
 
 ## Give a Session to another Agent
 

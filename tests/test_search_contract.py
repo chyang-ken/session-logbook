@@ -363,11 +363,16 @@ class SearchContractTests(unittest.TestCase):
         # One engine, one line selection: the CLI and the dashboard answer every query in
         # the table with the same sessions. A rule that differs on purpose is listed in
         # docs/decisions/2026-12-11-one-search-engine.md and gets an exception here.
+        # The one exception by source: Devin Local is a dashboard-only source, so the CLI
+        # answers every query with the dashboard's sessions minus Devin's, and never one more
+        # (docs/decisions/2026-12-21-devin-dashboard-only.md).
         import session_logbook_cli as cli
         for query, expected, why in self.QUERY_TABLE:
             with self.subTest(query=query, why=why):
                 got = {hit["id"] for hit in cli.search_sessions(query, limit=100, include_subagents=True)}
-                self.assertEqual(got, set(self.ids(query)))
+                self.assertEqual(got, set(self.ids(query)) - {DEVIN})
+        self.assertIn(DEVIN, self.ids("devin widget audit"))
+        self.assertEqual(cli.search_sessions("devin widget audit", limit=100), [])
 
     def test_project_peer_hits_keep_a_distinct_role_in_every_search_path(self):
         for query in ('peerattachmentneedle', 'peeruserneedle'):

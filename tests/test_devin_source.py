@@ -70,7 +70,7 @@ class DevinSourceTests(unittest.TestCase):
         self.assertEqual(tool['name'], 'read_file')
         self.assertTrue(tool['is_error'])
         self.assertEqual(tool['result_node_id'], 5)
-        ctx = cli.render_context(self.ref)
+        ctx = devin.render_context(self.ref)
         self.assertIn('[U1] [N2]', ctx)
         self.assertIn('failure details', ctx)
         self.assertNotIn('abandoned branch', ctx)
@@ -81,15 +81,15 @@ class DevinSourceTests(unittest.TestCase):
     def test_follow_refreshes_earlier_branch_and_evidence_keeps_old_nodes(self):
         self.conn.execute('UPDATE sessions SET main_chain_id=30 WHERE id=?', ('alpha',))
         self.conn.commit()
-        text = cli.render_context(self.ref, after_line=5)
+        text = devin.render_context(self.ref, 5)
         self.assertIn('abandoned branch', text)
         self.assertNotIn('selected answer', text)
         self.assertIn('FOLLOW_MODE: full-snapshot', text)
-        self.assertIn('selected answer', cli.read_evidence(self.ref, 4, context=0))
+        self.assertIn('selected answer', devin.read_evidence(self.ref, 4, context=0))
         self.node(99, 1, None, {'role': 'user', 'content': 'other session'}, session='hidden')
         self.conn.commit()
-        with self.assertRaises(cli.SessionLookupError):
-            cli.read_evidence(self.ref, 99, context=0)
+        with self.assertRaises(ValueError):
+            devin.read_evidence(self.ref, 99, context=0)
 
     def test_broken_chains_fail_instead_of_combining_branches(self):
         for leaf in (999, None):
@@ -103,18 +103,63 @@ class DevinSourceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             devin.read_session(self.ref)
 
-    def test_cli_locate_search_role_filters_and_status(self):
-        with mock.patch.object(server, '_cache', {}):
-            self.assertEqual(cli.resolve_target('devin:alpha'), self.ref.resolve())
-        self.assertEqual(cli.resolve_target(str(self.ref)), self.ref.resolve())
-        self.assertEqual(cli.status_for(self.ref)['next_cursor'], 'N5')
-        found = cli.search_sessions('payment selected', source='devin')
-        self.assertEqual([x['id'] for x in found], ['devin:alpha'])
-        self.assertEqual(found[0]['snippets'][0]['anchor_kind'], 'N')
-        self.assertEqual(cli.search_sessions('selected', source='devin', role='user'), [])
-        self.assertEqual(cli.search_sessions('abandoned', source='devin'), [])
-        self.assertEqual(cli.search_sessions('injected-only', source='devin'), [])
-        self.assertEqual(cli.search_sessions('failure', source='devin'), [])
+    def test_agent_cli_never_reaches_this_source(self):
+        # Devin Local is shown to people on the dashboard only. Through the Agent CLI its
+        # sessions are never listed or found, and its id or path is just an unknown target.
+        with mock.patch.object(server, '_cache', {}), \
+             mock.patch.object(server, 'PROJECTS_DIR', self.root / 'no-claude'), \
+             mock.patch.object(server.codex_source, 'CODEX_ROOT', self.root / 'no-codex'), \
+             mock.patch.object(server.codex_source, 'CODEX_ARCHIVED_ROOT', self.root / 'no-codex-a'), \
+             mock.patch.object(server.kimi_source, 'KIMI_SESSIONS_ROOT', self.root / 'no-kimi'), \
+             mock.patch.object(server.pi_source, 'PI_SESSIONS_ROOT', self.root / 'no-pi'), \
+             mock.patch.object(server.ag_source, 'AG_ROOT', self.root / 'no-ag'), \
+             mock.patch.object(server.ag_source, 'AG_BRAIN', self.root / 'no-ag-brain'), \
+             mock.patch.object(server, 'SCAN_CACHE_FILE', self.root / 'scan-cache.json'), \
+             mock.patch.object(server, '_state', {}), \
+             mock.patch.object(server, '_state_loaded', True):
+            self.assertNotIn('devin', cli.SUPPORTED_SOURCES)
+            self.assertEqual(list(cli.iter_session_paths()), [])
+            self.assertEqual(cli.search_sessions('payment selected'), [])
+            self.assertEqual(cli.recent_sessions(since=None, include_suspected=True), [])
+            self.assertIsNone(cli.detect_source(self.ref))
+            for target in ('devin:alpha', str(self.ref)):
+                with self.subTest(target=target), self.assertRaises(cli.SessionNotFound) as caught:
+                    cli.resolve_target(target)
+                self.assertNotIn('Devin', str(caught.exception))
+            # Even with the dashboard's cache holding the session, a lookup by id stays unknown.
+            with mock.patch.object(server, '_cache', {str(self.ref): devin.extract_metadata(self.ref)}):
+                with self.assertRaises(cli.SessionNotFound):
+                    cli.resolve_target('devin:alpha')
+
+    def test_agent_cli_help_and_errors_never_name_this_source(self):
+        import contextlib, io
+        parser = cli.build_parser()
+        actions = [parser] + [sub for action in parser._actions
+                              if isinstance(action, cli.argparse._SubParsersAction)
+                              for sub in action.choices.values()]
+        for each in actions:
+            self.assertNotIn('devin', each.format_help().lower(), each.prog)
+        with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit):
+            cli.parse_args(['search', 'x', '--source', 'devin'])
+        self.assertIn('invalid choice', err.getvalue())
+        with mock.patch.object(server, '_cache', {str(self.ref): devin.extract_metadata(self.ref)}):
+            for target in ('devin:alpha', str(self.ref)):
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(cli.main(['locate', target]), 1)
+                self.assertNotIn('Devin', err.getvalue())
+
+    def test_dashboard_still_lists_and_reads_this_source(self):
+        with mock.patch.object(server, 'PROJECTS_DIR', self.root/'missing'), \
+             mock.patch.object(server.codex_source, 'scan_sessions', return_value=[]), \
+             mock.patch.object(server.ag_source, 'scan_sessions', return_value=[]), \
+             mock.patch.object(server.kimi_source, 'scan_sessions', return_value=[]), \
+             mock.patch.object(server.pi_source, 'scan_sessions', return_value=[]), \
+             mock.patch.object(server, '_cache', {}), \
+             mock.patch.object(server, 'save_scan_cache'):
+            cards = server.scan_sessions()
+            self.assertEqual([(c['id'], c['source']) for c in cards], [('devin:alpha', 'devin')])
+            self.assertEqual(server._find_jsonl('devin:alpha'), self.ref)
+            self.assertEqual(server.search_sessions('payment selected')[0]['id'], 'devin:alpha')
 
     def test_server_search_skips_file_prefilter_for_database(self):
         meta = devin.extract_metadata(self.ref)
@@ -122,6 +167,7 @@ class DevinSourceTests(unittest.TestCase):
              mock.patch.object(server, '_rg_prefilter', return_value=set()):
             self.assertEqual(server.search_sessions('selected')[0]['id'], 'devin:alpha')
             self.assertEqual(server.search_sessions('abandoned'), [])
+            self.assertEqual(server.search_sessions('injected-only'), [])
             self.assertEqual(server._find_jsonl('devin:alpha'), self.ref)
 
     def test_scan_cache_refresh_and_hidden_removal(self):

@@ -248,10 +248,19 @@ transcripts remain read-only. Semantic judgments belong to the consuming Agent.
 | `context <target>` | Emit the standard anchored transcript plus the next line cursor. `--from-turn U13` / `--last-turns N` cut it down to the human turns asked for, addressed by the very `[U#]` the transcript prints; the reply carries `TURN_SLICE` / `OMITTED_BEFORE_SLICE` so a reader always knows it holds a slice. An out-of-range turn is an error, never a silently complete transcript. `follow` takes neither: a turn number is not a continuation cursor, because each record of a conversation numbers from `U1`. `--handoff [--budget CHARS]` fits the output to a reading budget through `sources/handoff.py` (recent turns verbatim, earlier turns condensed to the user's words and each turn's last assistant message, every cut named in `# HANDOFF_*` lines); output that fits is unchanged and the CLI never masks |
 | `follow <target> --cursor-line N` | Emit from the previous cursor, repeating line N once to avoid missing a half-written record. Claude returns the full selected branch; `--delta` returns only the cursor onward plus the earlier anchors a rewind removed. Antigravity is cursor-based already and always reports that same `# REMOVED_BEFORE_CURSOR:` field -- the lines at or before the cursor that a later in-file rewind abandoned |
 | `status <target>` | Report observed file/session metadata without guessing process liveness |
-| `observe <target>` | Return runtime facts and conversation with independent cursors (Devin excluded) |
+| `observe <target>` | Return runtime facts and conversation with independent cursors |
 | `evidence <target> --line N` | Read bounded raw JSONL source around an anchor |
 | `search <query>` | Search real User/Assistant messages with source/project/date/role filters |
 | `recent` | List recently active Sessions when no target is known yet: `--since 6h`, `--by user`, source/project filters, title, and the dashboard's selection hints (single-turn Sessions and sub-agents are opt-in). Like `/api/session-choices`, it offers each conversation's **current** record only |
+
+**Devin Local is a dashboard-only source.** The dashboard lists, searches and reads it for
+people; the CLI does not reach it at all. `SUPPORTED_SOURCES` leaves it out, so `--source`
+does not offer it; discovery (`search`, `recent`, ID lookup) never yields one of its sessions;
+and its id (`devin:<id>`) or source reference gets the same not-found answer as any unknown
+target. No help text, error, Skill text or packaged Skill names it. The adapter
+(`sources/devin.py`) stays and the dashboard path is unchanged. Tests:
+`tests/test_devin_source.py` (both sides) and the CLI row of `tests/test_search_contract.py`.
+See [`docs/decisions/2026-12-21-devin-dashboard-only.md`](docs/decisions/2026-12-21-devin-dashboard-only.md).
 
 Every `<target>` accepts a record ID or a conversation ID. A record ID resolves to exactly
 that record, always. A conversation ID resolves to that conversation's current record, and

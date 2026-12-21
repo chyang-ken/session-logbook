@@ -64,6 +64,9 @@ The nine below were written over two days by parallel branches and are best read
 
 ### Retrieval, sources and scope
 
+- [`2026-12-21-devin-dashboard-only.md`](2026-12-21-devin-dashboard-only.md) — Devin Local
+  stays readable on the dashboard for people, and the Agent CLI and Skill stop reaching it:
+  no source choice, no discovery, ordinary not-found for its ids.
 - [`2026-12-20-remove-project-view.md`](2026-12-20-remove-project-view.md) — the project
   view is removed (most folder groups held one or two sessions); Status keeps its sections,
   and cards name their project for people (`my-app · web/src`, worktrees folded in).
