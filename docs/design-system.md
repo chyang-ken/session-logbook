@@ -168,8 +168,8 @@ Keep source filter, view toggle, search, suspected-run filter, collapse-all, ref
 count/live status, and the Prompt Queue trigger on one compact row on wide viewports
 (wrapping cleanly at narrower widths). Search syntax belongs in its help tooltip, not
 a long placeholder. A checked box carries selection while its explicit filter label
-stays neutral. The Prompt Queue trigger uses the light mono utility style with an
-inline count badge instead of floating over cards. The content area fills the remaining
+stays neutral. The Prompt Queue trigger uses a dark charcoal fill (`--text-1`) with
+white text and an inline count badge instead of floating over cards. The content area fills the remaining
 viewport instead of assuming a fixed header height.
 
 ### Conversation reader header and body

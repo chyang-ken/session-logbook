@@ -1021,31 +1021,31 @@
   /* Reuse the site language: mono caps label + 0.1em tracking, conv-overlay backdrop,
      card-flash feedback animation, --shadow/--radius/--bg-hover tokens */
 
-  /* Top-bar utility trigger: matches the calm light palette instead of floating over cards */
+  /* Top-bar utility trigger: dark charcoal fill echoing the former bottom-right pill */
   .qq-fab {
     position: relative;
     height: 32px; padding: 0 10px;
     border-radius: 6px;
-    background: var(--bg-card); color: var(--text-2);
-    border: 1px solid var(--border); cursor: pointer;
+    background: var(--text-1); color: #fff;
+    border: 1px solid var(--text-1); cursor: pointer;
     box-shadow: none;
     display: inline-flex; align-items: center; gap: 6px;
     font-family: var(--font-mono);
     font-size: 11px; font-weight: 500;
     letter-spacing: 0.04em; text-transform: none;
     white-space: nowrap; flex-shrink: 0;
-    transition: color 0.15s, border-color 0.15s, background 0.15s;
+    transition: opacity 0.15s, background 0.15s, border-color 0.15s;
   }
   .qq-fab:hover {
-    color: var(--accent);
-    border-color: var(--text-3);
-    background: var(--bg-card);
+    color: #fff;
+    border-color: #000;
+    background: #000;
   }
   .qq-fab svg { width: 13px; height: 13px; display: block; flex-shrink: 0; }
   .qq-fab-label { line-height: 1; }
   .qq-fab-badge {
     min-width: 17px; height: 17px; padding: 0 5px;
-    background: var(--bg-hover); color: var(--text-2);
+    background: rgba(255, 255, 255, 0.2); color: #fff;
     border-radius: 9px; border: none;
     font-family: var(--font-mono);
     font-size: 10px; font-weight: 600;
