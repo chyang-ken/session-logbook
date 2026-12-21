@@ -164,13 +164,27 @@ Spacing values come from a limited scale — don't just type a number: **2 / 4 /
 
 ### Dashboard header
 
-Keep source filter, view toggle, search, suspected-run filter, collapse-all, refresh,
-count/live status, and the Prompt Queue trigger on one compact row on wide viewports
-(wrapping cleanly at narrower widths). Search syntax belongs in its help tooltip, not
-a long placeholder. A checked box carries selection while its explicit filter label
-stays neutral. The Prompt Queue trigger uses a dark charcoal fill (`--text-1`) with
-white text and an inline count badge instead of floating over cards. The content area fills the remaining
-viewport instead of assuming a fixed header height.
+Split header controls by semantics:
+- Left group (what to show and list actions): source filter, view toggle, suspected-run
+  checkbox, collapse-all, and refresh, separated by hairline dividers.
+- Center: search input with only the magnifying glass, query text, and clear button
+  (no inline spinner or inner progress line).
+- Right group (global status and queue): fixed-width live-polling indicator (sage dot
+  plus session count while idle; muted dot plus `Live paused` while searching) and the
+  dark charcoal Prompt Queue trigger (`--text-1`, white text, inline count badge).
+
+On viewports `<= 1340px`, the search field wraps onto row 1 at full width while the
+left and right groups stay cleanly on row 2. Search syntax belongs in the tooltip, not
+a long placeholder.
+
+### Standalone search status bar
+
+During search (after a 450ms typing debounce), show `#search-status-host` directly
+below the header and aligned to the active list width (`920px` in Timeline, full width
+in Status). Style it as a flat tinted toolbar (`rgba(...)` fills, no white card fill,
+no outer border) so it stays distinct from the white session cards below. Report match
+count, checked progress, bottom 2px progress fill, and `Stop` / `Resume` / `Retry` /
+`+N suspected hidden` / `Clear` actions in that single strip.
 
 ### Conversation reader header and body
 
