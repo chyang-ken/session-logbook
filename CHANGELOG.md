@@ -7,6 +7,7 @@ follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ### Changed
+- Prompt Queue shows the latest snippet first, with the field for adding one at the top of the dialog. A small Edited / Added switch orders the list by last edit (the default) or by when snippets were added, and is remembered. An edited snippet takes its new place once you leave it, never while you type; changing it back, folding, copying and selecting are not edits. Dragging is removed: the order is the times, and a drag would have to falsify them. References are now numbered in the order you pick them, which is what dragging was needed for. Deleting offers Undo, a click anywhere on a row picks it while selecting, a click on a folded snippet opens it, and rows are shorter. Snippets saved before times were kept get times one second apart in their old order, once; these order the list and are never displayed. The stored text list keeps its format, so an older dashboard version still reads it. Several open tabs now build on each other's changes instead of overwriting them.
 - Devin Local is now a dashboard-only source. The dashboard still lists, searches and reads its sessions; the Agent CLI and the Session Logbook Skill no longer do. `--source` no longer offers it, `search`, `recent` and ID lookup never return one of its sessions, and its id or source reference gets the ordinary not-found answer. The Skill and the packaged `agent-session-search` Skill no longer describe it. See `docs/decisions/2026-12-21-devin-dashboard-only.md`.
 
 ### Fixed

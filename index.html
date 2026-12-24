@@ -1128,7 +1128,7 @@
   .qq-fab-badge.show { display: inline-flex; }
   body.standalone .qq-fab { display: none; }
 
-  /* Only the list scrolls, so the paste and copy controls stay in reach. */
+  /* Only the list scrolls, so the paste and copy controls above it stay in reach. */
   .qq-overlay {
     position: fixed; inset: 0; z-index: 110;
     background: rgba(0, 0, 0, 0.18);
@@ -1145,12 +1145,11 @@
     display: flex; flex-direction: column; overflow: hidden;
   }
   .qq-modal [hidden] { display: none; }
-  .qq-modal.selecting .qq-drag-handle,
   .qq-modal.selecting .qq-del-btn,
   .qq-modal:not(.selecting) .qq-selection { display: none; }
   /* head: same mono caps label as .conv-head / .note-dialog-title */
   .qq-head {
-    display: flex; align-items: center; gap: 12px;
+    display: flex; align-items: center; gap: 4px 12px;
     padding: 12px 24px;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
@@ -1175,20 +1174,20 @@
   }
   .qq-close:hover { background: var(--bg-hover); color: var(--text-1); }
 
-  .qq-toolbar {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px;
-    padding: 8px 24px;
-    border-bottom: 1px solid var(--border-light);
-    flex-shrink: 0;
-  }
   .qq-btn {
     background: none; border: 0; border-radius: 4px;
     color: var(--text-2); font: 500 11px var(--font-mono);
-    padding: 6px 8px; cursor: pointer;
+    padding: 6px 8px; cursor: pointer; white-space: nowrap;
   }
   .qq-btn:not(:disabled):hover { color: var(--text-1); background: var(--bg-hover); }
   .qq-btn:disabled { color: var(--text-4); cursor: default; }
   .qq-btn.qq-action:not(:disabled) { color: var(--accent); }
+
+  /* Sort choice: quiet text beside the title; the darker word is the one in effect */
+  .qq-sort { display: flex; align-items: center; }
+  .qq-sort-label { color: var(--text-4); font: 11px var(--font-mono); margin-right: 2px; }
+  .qq-sort .qq-btn { color: var(--text-3); font-weight: 400; padding: 6px; }
+  .qq-sort .qq-btn[aria-pressed="true"] { color: var(--text-1); font-weight: 600; }
 
   .qq-body {
     padding: 12px 24px;
@@ -1200,12 +1199,10 @@
     overflow-y: auto;
     overscroll-behavior: contain;
     scrollbar-gutter: stable;
+    overflow-anchor: none;  /* render() holds the row in place itself */
   }
 
-  .qq-empty {
-    padding: 28px 12px; text-align: center;
-    color: var(--text-2); font-size: 13px;
-  }
+  .qq-empty { padding: 28px 12px; text-align: center; }
 
   .qq-cell {
     display: flex; align-items: flex-start;
@@ -1225,39 +1222,15 @@
     box-shadow: 0 0 0 2px var(--focus-ring), var(--shadow);
   }
   .qq-cell.selected { border-color: var(--accent); background: var(--focus-ring); }
-  .qq-cell.dragging { opacity: 0.4; pointer-events: none; }
-  /* Drag ghost: a small chip floating with the pointer, giving the cursor a visual anchor for "what am I dragging".
-     position fixed + pointer-events none keeps it from interfering with elementFromPoint */
-  .qq-drag-ghost {
-    position: fixed; z-index: 200;
-    pointer-events: none;
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    box-shadow: 0 12px 32px rgba(0,0,0,0.18), 0 4px 8px rgba(0,0,0,0.08);
-    padding: 8px 12px;
-    font-family: var(--font-body);
-    font-size: 13px; line-height: 1.45;
-    color: var(--text-2);
-    max-width: 280px;
-    max-height: 64px;
-    overflow: hidden;
-    white-space: pre-wrap;
-    opacity: 0.92;
-  }
-  .qq-drag-ghost.empty { color: var(--text-4); font-style: italic; }
-
-  /* Copy-success feedback: reuse the same language as .card-flash (accent blue outline + background fade-in) */
+  /* While picking, the whole row is the target */
+  .qq-modal.selecting .qq-cell:not(.blank) { cursor: pointer; user-select: none; }
+  .qq-modal.selecting .qq-cell-ta, .qq-modal.selecting .qq-preview { cursor: inherit; user-select: none; }
+  /* Copied, added, moved or restored: reuse the same language as .card-flash (accent blue outline + background fade-in) */
   @keyframes qq-cell-flash {
     0%   { box-shadow: 0 0 0 2px var(--accent), var(--shadow); background: rgba(47,111,235,0.10); }
     100% { box-shadow: var(--shadow); background: var(--bg-card); }
   }
   .qq-cell.qq-flash { animation: qq-cell-flash 0.6s ease-out; }
-
-  .qq-cell-btn.qq-drag-handle {
-    cursor: grab; user-select: none; touch-action: none;
-  }
-  .qq-drag-handle:active { cursor: grabbing; }
 
   .qq-cell-content { flex: 1; min-width: 0; }
   .qq-cell-ta, .qq-preview, .qq-paste {
@@ -1273,7 +1246,7 @@
   }
   .qq-preview {
     overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
-    color: var(--text-2);
+    color: var(--text-2); cursor: text;
   }
   .qq-cell-btn {
     background: transparent;
@@ -1287,23 +1260,27 @@
   }
   .qq-cell-btn:hover { color: var(--accent); background: var(--bg-hover); }
   .qq-cell-btn.danger:hover { color: var(--rust); }
-  .qq-cell-btn.qq-fold:hover, .qq-cell-btn.qq-drag-handle:hover { color: var(--text-1); }
+  .qq-cell-btn.qq-fold:hover { color: var(--text-1); }
   .qq-cell-btn svg { width: 13px; height: 13px; display: block; }
   .qq-cell-btn[data-tooltip]::after { top: calc(100% + 2px); bottom: auto; }
-  .qq-cell-btn.qq-drag-handle::after, .qq-cell-btn.qq-fold::after { left: 0; right: auto; }
+  .qq-cell-btn.qq-fold::after { left: 0; right: auto; }
   .qq-fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+  /* Why the row sits where it does. Blank for snippets saved before times were kept. */
+  .qq-time {
+    flex-shrink: 0; align-self: flex-start;
+    padding: 0 10px 0 6px; line-height: 38px;
+    color: var(--text-3); font-family: var(--font-mono); font-size: 10px;
+    white-space: nowrap;
+  }
+  .qq-time:empty { display: none; }
   .qq-cell-actions {
     align-self: stretch;
-    display: flex; flex-direction: column; flex-shrink: 0;
+    display: flex; flex-shrink: 0;
     border-left: 1px solid var(--border);
     border-radius: 0 calc(var(--radius) - 1px) calc(var(--radius) - 1px) 0;
     overflow: hidden;
   }
-  .qq-cell-actions .qq-cell-btn {
-    width: 32px; height: auto; min-height: 32px; flex: 1;
-    outline-offset: -2px;
-  }
-  .qq-cell-actions .qq-del-btn { border-top: 1px solid var(--border); }
+  .qq-cell-actions .qq-cell-btn { width: 32px; outline-offset: -2px; }
   .qq-selection {
     display: inline-flex; align-items: center; gap: 6px;
     height: 38px; padding: 0 6px 0 8px;
@@ -1313,10 +1290,10 @@
   .qq-ref { color: var(--accent); font: 11px var(--font-mono); min-width: 5ch; }
 
   .qq-add-form, .qq-copy-bar {
-    padding: 8px 24px 12px;
+    padding: 12px 24px;
     flex-shrink: 0;
     display: flex; align-items: center; gap: 8px;
-    border-top: 1px solid var(--border-light);
+    border-bottom: 1px solid var(--border-light);
   }
   .qq-paste {
     flex: 1; min-width: 0; min-height: 38px;
@@ -1330,12 +1307,17 @@
   }
   .qq-add-form { align-items: flex-end; }
   .qq-add-btn { min-height: 38px; }
-  .qq-copy-bar { flex-wrap: wrap; justify-content: space-between; }
+  .qq-copy-bar { flex-wrap: wrap; justify-content: space-between; min-height: 65px; }
   .qq-range-hint { color: var(--text-2); font: 11px var(--font-mono); }
   @media (max-width: 480px) {
-    .qq-head, .qq-toolbar, .qq-body, .qq-add-form, .qq-copy-bar {
-      padding-inline: 12px;
-    }
+    .qq-head, .qq-body, .qq-add-form, .qq-copy-bar { padding-inline: 12px; }
+    /* Title and close on the first line, the two list actions on the second */
+    .qq-head { flex-wrap: wrap; padding-bottom: 8px; }
+    .qq-head::after { content: ''; order: 1; flex-basis: 100%; }
+    .qq-fold-all, .qq-mode { order: 2; }
+    .qq-fold-all { margin-left: -8px; }
+    .qq-mode { margin-left: auto; }
+    .qq-time { display: none; }
   }
 
   /* ---------- Card meta row (sid + actions + time + dot) ----------
@@ -7947,24 +7929,72 @@ if ('serviceWorker' in navigator) {
     return;
   }
 
+  // On disk, all lists least recently changed first (a build without times appends new
+  // snippets at the end and shows the list as stored):
+  //   qq.items  plain list of texts - the only thing that must survive; older builds read it
+  //   qq.folds  collapsed positions, in the shape older builds read
+  //   qq.meta   id and times per snippet, tied to its text by a signature
+  //   qq.sort   'modified' or 'created', the order last chosen
+  // What is on screen is always the times sorted, newest first; no order is stored beside them.
   const STORAGE_KEY = 'qq.items';
   const FOLDS_KEY = 'qq.folds';
+  const META_KEY = 'qq.meta';
+  const SORT_KEY = 'qq.sort';
 
-  // Ignore fold positions if an older build has changed the text list.
-  function textListSignature(raw) {
+  function textSignature(raw) {
     let hash = 0;
     for (let i = 0; i < raw.length; i++) hash = (Math.imul(hash, 31) + raw.charCodeAt(i)) | 0;
     return `${raw.length}:${hash}`;
   }
 
+  // Ignore fold positions if an older build has changed the text list.
   function loadFoldedPositions(raw) {
     try {
       const folds = JSON.parse(localStorage.getItem(FOLDS_KEY));
-      if (folds?.signature === textListSignature(raw) && Array.isArray(folds.positions)) {
+      if (folds?.signature === textSignature(raw) && Array.isArray(folds.positions)) {
         return new Set(folds.positions);
       }
     } catch {}
     return new Set();
+  }
+
+  // One {id, created, modified, guessed} per text. An older build may have added, edited,
+  // removed or dragged snippets since the times were written, so entries are found again by
+  // text. Texts nobody has timed get times one second apart, in list order, ending now: the
+  // last added is the newest and none lies in the future. They are marked guessed, because
+  // they order the list but are not when anything happened.
+  function loadMeta(texts) {
+    let entries = [];
+    try {
+      const stored = JSON.parse(localStorage.getItem(META_KEY));
+      if (Array.isArray(stored?.entries)) entries = stored.entries.filter(entry =>
+        typeof entry?.id === 'string' && Number.isFinite(entry.created) && Number.isFinite(entry.modified));
+    } catch {}
+    const signatures = texts.map(textSignature);
+    const found = signatures.map((sig, i) => entries[i]?.sig === sig ? entries[i] : null);
+    const used = new Set(found);
+    const spare = new Map();
+    for (const entry of entries) {
+      if (used.has(entry)) continue;
+      if (!spare.has(entry.sig)) spare.set(entry.sig, []);
+      spare.get(entry.sig).push(entry);
+    }
+    signatures.forEach((sig, i) => { found[i] ||= spare.get(sig)?.shift(); });
+    const taken = new Set(entries.map(entry => entry.id));
+    let time = Date.now() - 1000 * found.filter(entry => !entry).length;
+    return signatures.map((sig, i) => {
+      const entry = found[i];
+      if (entry) return {id: entry.id, created: entry.created, modified: entry.modified, guessed: entry.guessed === true};
+      let n = 0;
+      while (taken.has(`${sig}:${n}`)) n++;   // an id every open tab derives the same way
+      taken.add(`${sig}:${n}`);
+      time += 1000;
+      return {id: `${sig}:${n}`, created: time, modified: time, guessed: true};
+    });
+  }
+
+  function latestFirst(list, key) {
+    return list.sort((a, b) => b[key] - a[key] || b.modified - a.modified || (a.id < b.id ? 1 : -1));
   }
 
   function loadItems() {
@@ -7973,32 +8003,100 @@ if ('serviceWorker' in navigator) {
       const arr = raw ? JSON.parse(raw) : [];
       if (!Array.isArray(arr)) return [];
       const folded = raw ? loadFoldedPositions(raw) : new Set();
-      return arr.map((item, index) => typeof item === 'string'
-        ? {text: item, collapsed: folded.has(index)}
-        : {text: typeof item?.text === 'string' ? item.text : '', collapsed: item?.collapsed === true});
+      const texts = arr.map(item => typeof item === 'string' ? item : typeof item?.text === 'string' ? item.text : '');
+      const meta = loadMeta(texts);
+      return latestFirst(arr.map((item, index) => ({
+        ...meta[index],
+        text: texts[index],
+        collapsed: typeof item === 'string' ? folded.has(index) : item?.collapsed === true,
+      })), sortBy);
     } catch { return []; }
   }
+
+  function storedState() {
+    try {
+      return [STORAGE_KEY, FOLDS_KEY, META_KEY].map(key => localStorage.getItem(key) ?? '').join('\u0000');
+    } catch { return ''; }
+  }
+
+  function saveMeta(stored) {
+    localStorage.setItem(META_KEY, JSON.stringify({version: 1, entries: stored.map(item => ({
+      id: item.id, sig: textSignature(item.text), created: item.created, modified: item.modified,
+      guessed: item.guessed || undefined,
+    }))}));
+  }
+
   function saveItems() {
+    // Always by last change, whatever is on screen, so tabs and older builds see one order.
+    const stored = latestFirst(items.slice(), 'modified').reverse();
     // Keep the original string list readable if the dashboard is rolled back.
-    const raw = JSON.stringify(items.map(item => item.text));
+    const raw = JSON.stringify(stored.map(item => item.text));
     try {
       localStorage.setItem(STORAGE_KEY, raw);
     } catch {
       toast('Could not save Prompt Queue changes');
       return false;
     }
+    for (const item of items) item.unsaved = false;
     try {
       const positions = [];
-      items.forEach((item, index) => { if (item.collapsed) positions.push(index); });
-      localStorage.setItem(FOLDS_KEY, JSON.stringify({signature: textListSignature(raw), positions}));
+      stored.forEach((item, index) => { if (item.collapsed) positions.push(index); });
+      localStorage.setItem(FOLDS_KEY, JSON.stringify({signature: textSignature(raw), positions}));
+      saveMeta(stored);
     } catch {
-      toast('Snippets saved. Could not save fold state');
+      toast('Snippets saved. Could not save times and folds');
     }
+    seenState = storedState();
     return true;
   }
 
+  // Take in what another tab saved. Runs before every change here, so a tab left open for
+  // days adds to the current list instead of putting its own old copy back.
+  function syncItems() {
+    if (storedState() === seenState) return false;
+    seenState = storedState();
+    const known = new Map(items.map(item => [item.id, item]));
+    const next = loadItems().map(fresh => {
+      const item = known.get(fresh.id);
+      if (!item) return fresh;
+      known.delete(fresh.id);
+      return Object.assign(item, fresh, item.unsaved ? {text: item.text} : {});
+    });
+    const unsaved = [...known.values()].filter(item => item.unsaved);
+    items.splice(0, items.length, ...latestFirst([...unsaved, ...next], sortBy));
+    for (const item of selected) if (!items.includes(item)) selected.delete(item);
+    if (!items.includes(selectionStart)) selectionStart = null;
+    return true;
+  }
+
+  // Now, but never at or before a time already in the list, so the latest change stays the
+  // latest even if the clock was set back.
+  function nextTime() {
+    return items.reduce((time, item) => Math.max(time, item.created + 1, item.modified + 1), Date.now());
+  }
+
+  // A finished edit counts only if it left different words.
+  function commitEdit(item, before) {
+    if (!items.includes(item) || item.text === before || !item.text.trim()) return false;
+    item.modified = nextTime();
+    return true;
+  }
+
+  function newId() {
+    return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  }
+
+  let sortBy = 'modified';
+  try { if (localStorage.getItem(SORT_KEY) === 'created') sortBy = 'created'; } catch {}
   const items = loadItems();
-  const selected = new Set();
+  // Give untimed snippets their times once, here; the texts themselves are not touched.
+  if (items.some(item => item.guessed)) {
+    try { saveMeta(latestFirst(items.slice(), 'modified').reverse()); } catch {}
+  }
+  let seenState = storedState();
+  const selected = new Set();   // in the order picked; that order numbers the references
+  const cells = new Map();      // item id -> its row
+  const edits = new Map();      // item being edited -> its text before the edit
   let selecting = false;
   let selectionStart = null;
 
@@ -8030,32 +8128,33 @@ if ('serviceWorker' in navigator) {
       <div class="qq-head">
         <div class="qq-title">Prompt Queue</div>
         <div class="qq-count"></div>
+        <div class="qq-sort" role="group" aria-label="Sort, latest first">
+          <span class="qq-sort-label" aria-hidden="true">Sort</span>
+          <button class="qq-btn" type="button" data-sort="modified" title="Latest edited first">Edited</button>
+          <button class="qq-btn" type="button" data-sort="created" title="Latest added first">Added</button>
+        </div>
         <div class="qq-spacer"></div>
+        <button class="qq-btn qq-fold-all" type="button"></button>
+        <button class="qq-btn qq-action qq-mode" type="button">Select to copy</button>
         <button class="qq-close" type="button" aria-label="Close">${ICONS.close}</button>
       </div>
-      <div class="qq-toolbar">
-        <button class="qq-btn qq-expand-all" type="button">Expand all</button>
-        <button class="qq-btn qq-collapse-all" type="button">Collapse all</button>
-        <div class="qq-spacer"></div>
-        <button class="qq-btn qq-action qq-mode" type="button">Select to copy</button>
-      </div>
-      <div class="qq-body"></div>
       <form class="qq-add-form">
-        <textarea class="qq-paste" rows="1" aria-label="New snippet" placeholder="Paste to add a snippet…" spellcheck="false"></textarea>
+        <textarea class="qq-paste" rows="1" aria-label="New snippet" placeholder="Paste to add, or type and press ⌘↵" spellcheck="false"></textarea>
         <button class="qq-btn qq-action qq-add-btn" type="submit" title="Add (⌘+Return)" aria-keyshortcuts="Meta+Enter" disabled>Add</button>
       </form>
       <div class="qq-copy-bar" hidden>
-        <span class="qq-range-hint">Shift-click to select a range</span>
+        <span class="qq-range-hint">Numbered in the order you pick · Shift-click for a range</span>
         <button class="qq-btn qq-action qq-copy-selected" type="button" disabled>Copy selected</button>
       </div>
+      <div class="qq-body"></div>
     </div>`;
   document.body.appendChild(overlay);
 
   const $modal = overlay.querySelector('.qq-modal');
   const $body = overlay.querySelector('.qq-body');
   const $count = overlay.querySelector('.qq-count');
-  const $expandAll = overlay.querySelector('.qq-expand-all');
-  const $collapseAll = overlay.querySelector('.qq-collapse-all');
+  const $sort = overlay.querySelector('.qq-sort');
+  const $foldAll = overlay.querySelector('.qq-fold-all');
   const $mode = overlay.querySelector('.qq-mode');
   const $form = overlay.querySelector('.qq-add-form');
   const $paste = overlay.querySelector('.qq-paste');
@@ -8064,20 +8163,23 @@ if ('serviceWorker' in navigator) {
   const $copySelected = overlay.querySelector('.qq-copy-selected');
   const $closeBtn = overlay.querySelector('.qq-close');
 
-  let dragState = null;
-
   function updateControls() {
     const n = items.filter(item => item.text.trim()).length;
     badge.textContent = n;
     badge.classList.toggle('show', n > 0);
-    $expandAll.disabled = !items.some(item => item.collapsed);
-    $collapseAll.disabled = !items.some(item => !item.collapsed);
-    $mode.disabled = !selecting && n === 0;
+    $count.textContent = n || '';
+    $foldAll.textContent = items.some(item => !item.collapsed) ? 'Collapse all' : 'Expand all';
+    $foldAll.hidden = items.length === 0;
+    $sort.hidden = items.length < 2;
+    for (const option of $sort.querySelectorAll('button')) option.setAttribute('aria-pressed', String(option.dataset.sort === sortBy));
+    $mode.hidden = !selecting && n === 0;
   }
 
   function autoGrow(ta) {
+    const scroll = $body.scrollTop;   // the row is briefly short, which can clamp the list's scroll
     ta.style.height = 'auto';
     ta.style.height = (ta.scrollHeight + ta.offsetHeight - ta.clientHeight) + 'px';
+    $body.scrollTop = scroll;
   }
 
   function syncPasteField() {
@@ -8086,10 +8188,12 @@ if ('serviceWorker' in navigator) {
   }
 
   function resizeRows() {
+    const scroll = $body.scrollTop;
     const fields = $body.querySelectorAll('textarea:not([hidden])');
     for (const field of fields) field.style.height = 'auto';
     const heights = Array.from(fields, field => field.scrollHeight);
     fields.forEach((field, i) => { field.style.height = heights[i] + 'px'; });
+    $body.scrollTop = scroll;
   }
 
   function updateFold(cell, item) {
@@ -8105,35 +8209,30 @@ if ('serviceWorker' in navigator) {
   }
 
   function setAllCollapsed(collapsed) {
-    items.forEach((item, index) => {
-      item.collapsed = collapsed;
-      updateFold($body.children[index], item);
-    });
-    saveItems();
-    updateControls();
-    if (!collapsed) resizeRows();
+    change(() => { for (const item of items) item.collapsed = collapsed; });
+    render();
   }
 
   function updateSelection() {
-    let count = 0;
-    items.forEach((item, index) => {
-      const cell = $body.children[index];
-      const checked = selected.has(item);
-      cell.querySelector('.qq-check').checked = checked;
-      cell.querySelector('.qq-ref').textContent = checked ? `ref${++count}` : '';
-      cell.classList.toggle('selected', checked);
-    });
-    $copySelected.disabled = count === 0;
-    $copySelected.textContent = count ? `Copy selected (${count})` : 'Copy selected';
+    const picked = [...selected];
+    for (const item of items) {
+      const cell = cells.get(item.id);
+      const position = picked.indexOf(item) + 1;
+      cell.querySelector('.qq-check').checked = position > 0;
+      cell.querySelector('.qq-ref').textContent = position ? `ref${position}` : '';
+      cell.classList.toggle('selected', position > 0);
+    }
+    $copySelected.disabled = picked.length === 0;
+    $copySelected.textContent = picked.length ? `Copy selected (${picked.length})` : 'Copy selected';
   }
 
   function selectItem(item, checked, range) {
     const end = items.indexOf(item);
     const start = range && selectionStart ? items.indexOf(selectionStart) : end;
     if (!range || !selectionStart) selectionStart = item;
-    const from = Math.min(start, end);
-    const to = Math.max(start, end);
-    for (let index = from; index <= to; index++) {
+    // Walk from the first pick to this one, so a range picked upwards is numbered upwards.
+    const step = start <= end ? 1 : -1;
+    for (let index = start; index !== end + step; index += step) {
       if (!items[index].text.trim()) continue;
       if (checked) selected.add(items[index]);
       else selected.delete(items[index]);
@@ -8142,7 +8241,7 @@ if ('serviceWorker' in navigator) {
   }
 
   function setSelecting(active) {
-    cancelDrag();
+    settleEdits(true);
     selecting = active;
     selected.clear();
     selectionStart = null;
@@ -8157,185 +8256,225 @@ if ('serviceWorker' in navigator) {
     $mode.focus();
   }
 
-  // ---- Pointer DnD: helpers ----
-  function positionGhost(ghost, x, y) {
-    // Offset by +14/+14 so the ghost sits to the lower-right of the cursor and doesn't block the view
-    ghost.style.left = (x + 14) + 'px';
-    ghost.style.top = (y + 14) + 'px';
-  }
-  function startDrag(item, cell, e) {
-    if (selecting || dragState || items.length < 2 || e.button !== 0) return;
-    e.preventDefault();
-    const ghost = document.createElement('div');
-    ghost.className = 'qq-drag-ghost';
-    const text = item.text;
-    if (text.trim()) {
-      ghost.textContent = text.length > 100 ? text.slice(0, 100) + '…' : text;
-    } else {
-      ghost.classList.add('empty');
-      ghost.textContent = '(empty)';
-    }
-    document.body.appendChild(ghost);
-    positionGhost(ghost, e.clientX, e.clientY);
-    cell.classList.add('dragging');
-
-    dragState = {cell, ghost, pointerId: e.pointerId, originalItems: items.slice()};
-
-    document.addEventListener('pointermove', onPointerMove);
-    document.addEventListener('pointerup', onPointerUp);
-    document.addEventListener('pointercancel', onPointerCancel);
-  }
-
-  function moveRow(cell, target, after) {
-    const rows = Array.from($body.children);
-    const from = rows.indexOf(cell);
-    const at = rows.indexOf(target);
-    const to = at + Number(after) - Number(from < at);
-    if (from === to) return;
-    const [item] = items.splice(from, 1);
-    items.splice(to, 0, item);
-    if (after) target.after(cell);
-    else target.before(cell);
-  }
-
-  function onPointerMove(e) {
-    if (e.pointerId !== dragState.pointerId) return;
-    positionGhost(dragState.ghost, e.clientX, e.clientY);
-    const el = document.elementFromPoint(e.clientX, e.clientY);
-    const target = el?.closest('.qq-cell');
-    if (!target || !$body.contains(target) || target === dragState.cell) return;
-    const rect = target.getBoundingClientRect();
-    moveRow(dragState.cell, target, e.clientY >= rect.top + rect.height / 2);
-  }
-  function onPointerUp(e) {
-    if (e.pointerId !== dragState.pointerId) return;
-    saveItems();
-    cleanupDrag();
-  }
-  function onPointerCancel(e) {
-    if (e.pointerId === dragState.pointerId) cancelDrag();
-  }
-  function cancelDrag() {
-    if (!dragState) return;
-    items.splice(0, items.length, ...dragState.originalItems);
-    cleanupDrag();
-    render();
-  }
-  function cleanupDrag() {
-    dragState.ghost.remove();
-    dragState.cell.classList.remove('dragging');
-    dragState = null;
-    document.removeEventListener('pointermove', onPointerMove);
-    document.removeEventListener('pointerup', onPointerUp);
-    document.removeEventListener('pointercancel', onPointerCancel);
-  }
-
-  function render() {
-    const total = items.length;
-    $count.textContent = total ? `${total} item${total > 1 ? 's' : ''}` : '';
+  // Every change goes through here: start from what is saved now, then save the result.
+  function change(fn) {
+    const stale = syncItems();
+    fn();
+    latestFirst(items, sortBy);
+    const ok = saveItems();
     updateControls();
-    $body.innerHTML = '';
+    if (stale) render();
+    return ok;
+  }
 
-    if (total === 0) {
+  // ---- Edits: a row stays put while it is being edited and takes its new time once focus leaves it ----
+  let pointerDown = false;
+  let settleWaiting = false;
+  function settleSoon() {
+    // Moving rows between a press and its release would land the click on the wrong row.
+    settleWaiting = true;
+    if (!pointerDown) setTimeout(() => { if (settleWaiting && !pointerDown) settleEdits(); }, 0);
+  }
+  function settleEdits(force = false) {
+    settleWaiting = false;
+    const done = [];
+    for (const [item, before] of edits) {
+      // Focus also reports a loss when the whole window does; the row is then still active.
+      if (!force && cells.get(item.id)?.contains(document.activeElement)) continue;
+      edits.delete(item);
+      if (item.text !== before) done.push([item, before]);
+    }
+    if (!done.length) return;
+    const orderBefore = items.map(item => item.id).join();
+    let edited = [];
+    change(() => { edited = done.filter(([item, before]) => commitEdit(item, before)).map(([item]) => item); });
+    if (!edited.length || !overlay.classList.contains('open')) return;
+    render(edited);
+    if (items.map(item => item.id).join() === orderBefore) return;
+    const row = cells.get(edited[0].id);
+    flash(row);
+    const outOfView = row.getBoundingClientRect().bottom <= $body.getBoundingClientRect().top;
+    // The click that ended this edit may have been a delete; its Undo must stay reachable.
+    const undoShown = $toast.classList.contains('show') && $toast.classList.contains('has-action');
+    if (outOfView && !undoShown) toast('Edited snippet moved to top');
+  }
+
+  function flash(cell) {
+    cell.classList.remove('qq-flash');
+    void cell.offsetWidth;
+    cell.classList.add('qq-flash');
+    setTimeout(() => cell.classList.remove('qq-flash'), 600);
+  }
+
+  // The row the eye is on: the focused one, or the first in view once the list is scrolled.
+  function rowToHold(moved) {
+    const focused = document.activeElement?.closest?.('.qq-cell');
+    if (focused && $body.contains(focused)) return focused;
+    if ($body.scrollTop === 0) return null;
+    const top = $body.getBoundingClientRect().top;
+    const skip = new Set(moved.map(item => cells.get(item.id)));
+    return [...$body.children].find(row => !skip.has(row) && row.getBoundingClientRect().bottom > top) || null;
+  }
+
+  // Rows are kept and moved, never rebuilt, so focus, caret and scroll survive a reorder.
+  function render(moved = []) {
+    updateControls();
+    const held = rowToHold(moved);
+    const heldTop = held?.getBoundingClientRect().top;
+    const focused = held?.contains(document.activeElement) ? document.activeElement : null;
+    const caret = focused?.matches('textarea') ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+
+    const live = new Set(items.map(item => item.id));
+    for (const [id, cell] of cells) if (!live.has(id)) { cell.remove(); cells.delete(id); }
+    $body.querySelector('.qq-empty')?.remove();
+    items.forEach((item, index) => {
+      if (!cells.has(item.id)) cells.set(item.id, createCell(item));
+      const cell = cells.get(item.id);
+      updateCell(cell, item);
+      if ($body.children[index] !== cell) $body.insertBefore(cell, $body.children[index] || null);
+    });
+    if (!items.length) {
       const empty = document.createElement('div');
       empty.className = 'qq-empty';
-      empty.textContent = 'Paste or type a snippet below to start.';
+      empty.innerHTML = '<div class="empty-title">Nothing saved yet</div><div class="empty-hint">Paste or type a snippet above. The latest one you add or edit stays on top.</div>';
       $body.appendChild(empty);
-      return;
     }
-
-    items.forEach((item, index) => {
-      const cell = document.createElement('div');
-      cell.className = 'qq-cell';
-      cell.innerHTML = `
-        <div class="qq-selection">
-          <input class="qq-check" type="checkbox" aria-label="Select snippet">
-          <span class="qq-ref"></span>
-        </div>
-        <button class="qq-cell-btn qq-drag-handle" type="button" data-tooltip="Drag to reorder" aria-label="Reorder snippet (Up or Down)">
-          <svg viewBox="0 0 24 24" fill="currentColor">
-            <circle cx="9" cy="6" r="1.6"/><circle cx="15" cy="6" r="1.6"/>
-            <circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/>
-            <circle cx="9" cy="18" r="1.6"/><circle cx="15" cy="18" r="1.6"/>
-          </svg>
-        </button>
-        <button class="qq-cell-btn qq-fold" type="button">${ICONS.chevron}</button>
-        <div class="qq-cell-content">
-          <div class="qq-preview" hidden></div>
-          <textarea class="qq-cell-ta" name="prompt-queue-item" aria-label="Snippet" rows="1" placeholder="Type your snippet…" spellcheck="false"></textarea>
-        </div>
-        <div class="qq-cell-actions">
-          <button class="qq-cell-btn qq-copy-btn" type="button" title="Copy" aria-label="Copy snippet">${ICONS.copy}</button>
-          <button class="qq-cell-btn danger qq-del-btn" type="button" title="Delete" aria-label="Delete snippet">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <polyline points="3 6 5 6 21 6"></polyline>
-              <path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6"></path>
-              <path d="M10 11v6"></path>
-              <path d="M14 11v6"></path>
-            </svg>
-          </button>
-        </div>`;
-
-      const ta = cell.querySelector('textarea');
-      ta.value = item.text;
-      ta.readOnly = selecting;
-      updateFold(cell, item);
-
-      const check = cell.querySelector('.qq-check');
-      check.disabled = !item.text.trim();
-      check.addEventListener('click', e => {
-        if (selecting) selectItem(item, check.checked, e.shiftKey);
-      });
-      ta.addEventListener('input', () => {
-        item.text = ta.value;
-        saveItems();
-        autoGrow(ta);
-        check.disabled = !item.text.trim();
-        updateControls();
-      });
-
-      cell.querySelector('.qq-fold').addEventListener('click', () => {
-        item.collapsed = !item.collapsed;
-        saveItems();
-        updateFold(cell, item);
-        if (!item.collapsed) autoGrow(ta);
-        updateControls();
-      });
-
-      cell.querySelector('.qq-copy-btn').addEventListener('click', async () => {
-        if (!item.text) { toast('Empty snippet'); return; }
-        if (await copyText(item.text, 'Snippet copied')) {
-          cell.classList.remove('qq-flash');
-          void cell.offsetWidth;
-          cell.classList.add('qq-flash');
-          setTimeout(() => cell.classList.remove('qq-flash'), 600);
-        }
-      });
-
-      cell.querySelector('.qq-del-btn').addEventListener('click', () => {
-        if (selecting || dragState) return;
-        items.splice(items.indexOf(item), 1);
-        saveItems();
-        render();
-      });
-
-      const handle = cell.querySelector('.qq-drag-handle');
-      handle.addEventListener('pointerdown', e => startDrag(item, cell, e));
-      handle.addEventListener('keydown', e => {
-        if (selecting || dragState || !['ArrowUp', 'ArrowDown'].includes(e.key)) return;
-        e.preventDefault();
-        const down = e.key === 'ArrowDown';
-        const target = down ? cell.nextElementSibling : cell.previousElementSibling;
-        if (!target) return;
-        moveRow(cell, target, down);
-        saveItems();
-        handle.focus();
-      });
-
-      $body.appendChild(cell);
-    });
     updateSelection();
     resizeRows();
+
+    if (focused?.isConnected && document.activeElement !== focused) {
+      focused.focus({preventScroll: true});
+      if (caret) focused.setSelectionRange(...caret);
+    }
+    if (held?.isConnected) $body.scrollTop += held.getBoundingClientRect().top - heldTop;
+  }
+
+  function updateCell(cell, item) {
+    const ta = cell.querySelector('textarea');
+    if (ta.value !== item.text) ta.value = item.text;
+    ta.readOnly = selecting;
+    const blank = !item.text.trim();
+    cell.classList.toggle('blank', blank);
+    cell.querySelector('.qq-check').disabled = blank;
+    const time = cell.querySelector('.qq-time');
+    const iso = ms => new Date(ms).toISOString();
+    // Guessed times order old snippets but say nothing true, so they are never shown.
+    const edited = item.modified !== item.created;
+    const shown = sortBy === 'modified' && edited ? item.modified : item.guessed ? null : item.created;
+    time.textContent = !shown ? '' : Date.now() - shown < 60000 ? 'just now' : relTime(iso(shown));
+    time.title = [
+      !item.guessed && `Added ${fmtAbsTime(iso(item.created))}`,
+      edited && `Edited ${fmtAbsTime(iso(item.modified))}`,
+    ].filter(Boolean).join('\n');
+    updateFold(cell, item);
+  }
+
+  function createCell(item) {
+    const id = item.id;
+    const cell = document.createElement('div');
+    cell.className = 'qq-cell';
+    cell.innerHTML = `
+      <div class="qq-selection">
+        <input class="qq-check" type="checkbox" aria-label="Select snippet">
+        <span class="qq-ref"></span>
+      </div>
+      <button class="qq-cell-btn qq-fold" type="button">${ICONS.chevron}</button>
+      <div class="qq-cell-content">
+        <div class="qq-preview" hidden></div>
+        <textarea class="qq-cell-ta" name="prompt-queue-item" aria-label="Snippet" rows="1" placeholder="Type your snippet…" spellcheck="false"></textarea>
+      </div>
+      <span class="qq-time"></span>
+      <div class="qq-cell-actions">
+        <button class="qq-cell-btn qq-copy-btn" type="button" title="Copy" aria-label="Copy snippet">${ICONS.copy}</button>
+        <button class="qq-cell-btn danger qq-del-btn" type="button" title="Delete" aria-label="Delete snippet">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="3 6 5 6 21 6"></polyline>
+            <path d="M19 6l-2 14a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2L5 6"></path>
+            <path d="M10 11v6"></path>
+            <path d="M14 11v6"></path>
+          </svg>
+        </button>
+      </div>`;
+    const ta = cell.querySelector('textarea');
+    const check = cell.querySelector('.qq-check');
+    // A snippet removed and brought back by another tab is a new object under the same id.
+    const current = () => items.find(entry => entry.id === id) || item;
+
+    ta.addEventListener('input', () => {
+      const text = ta.value;
+      const edited = current();
+      if (!edits.has(edited)) edits.set(edited, edited.text);
+      change(() => {
+        // Deleted in another tab while being edited here: the words being typed win.
+        if (!items.includes(edited)) items.push(edited);
+        edited.text = text;
+        edited.unsaved = true;
+      });
+      autoGrow(ta);
+      updateCell(cell, edited);
+    });
+    cell.addEventListener('focusout', settleSoon);
+
+    check.addEventListener('click', e => {
+      if (selecting) selectItem(current(), check.checked, e.shiftKey);
+    });
+    cell.addEventListener('mousedown', e => {
+      if (selecting && !e.target.closest('button, input')) e.preventDefault();
+    });
+    cell.addEventListener('click', e => {
+      if (e.target.closest('button, input')) return;
+      if (selecting) {
+        if (check.disabled) return;
+        check.focus({preventScroll: true});
+        selectItem(current(), !check.checked, e.shiftKey);
+      } else if (e.target.closest('.qq-preview')) {
+        toggleFold();
+        ta.focus({preventScroll: true});
+      }
+    });
+
+    function toggleFold() {
+      const target = current();
+      const collapsed = !target.collapsed;
+      change(() => { target.collapsed = collapsed; });
+      updateFold(cell, target);
+      if (!collapsed) autoGrow(ta);
+    }
+    cell.querySelector('.qq-fold').addEventListener('click', toggleFold);
+
+    cell.querySelector('.qq-copy-btn').addEventListener('click', async () => {
+      const {text} = current();
+      if (!text) { toast('Empty snippet'); return; }
+      if (await copyText(text, 'Snippet copied')) flash(cell);
+    });
+    cell.querySelector('.qq-del-btn').addEventListener('click', e => {
+      if (!selecting) deleteSnippet(current(), e.detail === 0);
+    });
+    return cell;
+  }
+
+  function deleteSnippet(item, byKeyboard) {
+    let next = null;
+    change(() => {
+      const at = items.indexOf(item);
+      if (at < 0) return;
+      next = items[at + 1] || null;
+      items.splice(at, 1);
+    });
+    render();
+    if (byKeyboard) (cells.get((next || items.at(-1))?.id)?.querySelector('.qq-fold') || $paste).focus();
+    if (!item.text.trim()) return;
+    toast('Snippet deleted', {action: {label: 'Undo', fn: () => restoreSnippet(item)}});
+  }
+
+  function restoreSnippet(item) {
+    // Its times bring it back to its old place.
+    change(() => { if (!items.some(entry => entry.id === item.id)) items.push(item); });
+    if (!overlay.classList.contains('open')) return;
+    render();
+    const cell = cells.get(item.id);
+    cell.scrollIntoView({block: 'nearest'});
+    flash(cell);
   }
 
   async function copyText(text, message) {
@@ -8351,7 +8490,7 @@ if ('serviceWorker' in navigator) {
 
   function copySelected() {
     if (!selecting || selected.size === 0) return;
-    const clips = items.filter(item => selected.has(item));
+    const clips = [...selected];
     const text = clips.map((item, index) => {
       const tag = `ref${index + 1}`;
       return `<${tag}>\n${item.text}\n</${tag}>`;
@@ -8360,10 +8499,12 @@ if ('serviceWorker' in navigator) {
   }
 
   function addSnippet(text) {
-    if (selecting || dragState || !text.trim()) return;
-    items.push({text, collapsed: false});
-    if (!saveItems()) {
-      items.pop();
+    if (selecting || !text.trim()) return;
+    settleEdits(true);
+    const item = {id: newId(), text, collapsed: false, guessed: false};
+    if (!change(() => { item.created = item.modified = nextTime(); items.push(item); })) {
+      items.splice(items.indexOf(item), 1);
+      render();
       $paste.value = text;
       syncPasteField();
       return;
@@ -8371,19 +8512,32 @@ if ('serviceWorker' in navigator) {
     $paste.value = '';
     syncPasteField();
     render();
-    $body.lastElementChild.scrollIntoView({block: 'start'});
+    $body.scrollTop = 0;
+    flash(cells.get(item.id));
     $paste.focus({preventScroll: true});
   }
 
+  function setSort(key) {
+    if (key === sortBy) return;
+    settleEdits(true);
+    sortBy = key;
+    try { localStorage.setItem(SORT_KEY, key); } catch {}
+    latestFirst(items, sortBy);
+    render();
+    $body.scrollTop = 0;
+  }
+
   function openQueue() {
+    syncItems();
     overlay.classList.add('open');
     render();
+    $body.scrollTop = 0;
     syncPasteField();
     $paste.focus({preventScroll: true});
   }
 
   function closeQueue() {
-    cancelDrag();
+    settleEdits(true);
     if (selecting) setSelecting(false);
     overlay.classList.remove('open');
     fab.focus({preventScroll: true});
@@ -8391,8 +8545,11 @@ if ('serviceWorker' in navigator) {
 
   fab.addEventListener('click', openQueue);
   $closeBtn.addEventListener('click', closeQueue);
-  $expandAll.addEventListener('click', () => setAllCollapsed(false));
-  $collapseAll.addEventListener('click', () => setAllCollapsed(true));
+  $sort.addEventListener('click', e => {
+    const option = e.target.closest('button');
+    if (option) setSort(option.dataset.sort);
+  });
+  $foldAll.addEventListener('click', () => setAllCollapsed(items.some(item => !item.collapsed)));
   $mode.addEventListener('click', () => setSelecting(!selecting));
   $copySelected.addEventListener('click', copySelected);
   $form.addEventListener('submit', e => {
@@ -8406,7 +8563,7 @@ if ('serviceWorker' in navigator) {
     if (!e.repeat && !$addBtn.disabled) $form.requestSubmit($addBtn);
   });
   $paste.addEventListener('paste', e => {
-    if ($paste.value || selecting || dragState) return;
+    if ($paste.value || selecting) return;
     const text = e.clipboardData?.getData('text/plain');
     if (!text?.trim()) return;
     e.preventDefault();
@@ -8419,14 +8576,32 @@ if ('serviceWorker' in navigator) {
     if (!overlay.classList.contains('open') || e.key !== 'Escape' || e.isComposing) return;
     e.preventDefault();
     e.stopPropagation();
-    if (dragState) cancelDrag();
-    else if (selecting) setSelecting(false);
+    if (selecting) setSelecting(false);
     else closeQueue();
   }, true);
   window.addEventListener('resize', () => {
     if (!overlay.classList.contains('open')) return;
     resizeRows();
     if (!selecting) syncPasteField();
+  });
+  document.addEventListener('pointerdown', () => { pointerDown = true; }, true);
+  for (const type of ['pointerup', 'pointercancel']) {
+    document.addEventListener(type, () => {
+      pointerDown = false;
+      if (settleWaiting) settleSoon();
+    }, true);
+  }
+  window.addEventListener('pagehide', () => settleEdits(true));
+  // Another tab saves its keys one after another; read them once they are all in.
+  let storageTimer = null;
+  window.addEventListener('storage', e => {
+    if (e.key !== null && ![STORAGE_KEY, FOLDS_KEY, META_KEY].includes(e.key)) return;
+    clearTimeout(storageTimer);
+    storageTimer = setTimeout(() => {
+      if (!syncItems()) return;
+      updateControls();
+      if (overlay.classList.contains('open')) render();
+    }, 50);
   });
 
   updateControls();
