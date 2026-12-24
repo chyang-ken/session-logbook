@@ -266,6 +266,15 @@ The interface principle: make important state such as "time decay / source ident
 - **Errors are retryable (C4)**: read-only operation failures uniformly offer an `.empty-action` / link-style Retry (re-entering the original fetch function) plus an explanation; a list failure spells out "the dashboard will reconnect automatically." Don't let a read-only failure throw you into a dead end.
 - All animations are backstopped by the global `* { animation:none; transition:none }` under `@media (prefers-reduced-motion: reduce)`.
 
+### 5.8 Prompt Queue
+
+- **Order is time, nothing else**: latest first, by last edit (default) or by time added, chosen with the small Edited / Added switch beside the title. A new snippet is on top either way. There is no drag or pin: a hand-made order needs a second rule or falsified times. The time on each row is the one it is sorted by.
+- **Guessed times are never shown**: snippets saved before times were kept got times one second apart so that one sort covers everything. They carry `guessed`; the row stays blank until a real edit.
+- **Top to bottom = the way it is used**: title and list actions, the add field, the list. While selecting, the copy bar takes the add field's place at the same height, so rows do not shift.
+- **A row never moves under the hand**: an edited row moves only after focus has left the row and the pointer is released. The focused row, or the first visible one, keeps its place on screen. If the moved row lands out of view, a toast says so, unless an Undo is on offer. Sorted by time added, an edit moves nothing.
+- **Pick order is reference order**: `ref1` is the first snippet picked. A Shift range runs from the first pick to the clicked row, in that direction.
+- **Storage**: `qq.items` stays a plain text list, least recently changed first whatever the switch says, because older builds read it and append to its end. Times live in `qq.meta`. Make every change through `change()`, which first takes in what other tabs saved, then sorts and saves.
+
 ---
 
 ## 6. Alignment (**a common pitfall**)
