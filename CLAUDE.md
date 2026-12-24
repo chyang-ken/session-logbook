@@ -422,6 +422,13 @@ metric, and it is measured with fixed queries and kept as a history (`scripts/se
   correct results. Tests must assert which path ran, and a deliberate break of each
   safeguard should fail them.
 
+**Every test module starts with `import tests`, before any project import.** It moves the
+process to a temporary home folder, because the state file under the real one is the one thing
+a person cannot reconstruct, and a request that outlived its test's patches has written into
+it. HTTP tests use `tests.HandlerServer`, which waits for running requests when it closes.
+`tests/test_isolation.py` enforces both. Neither replaces patching the paths a test uses: tests
+in one process still share that temporary home.
+
 **A test that touches the CLI or `scan_sessions()` must repoint every source root, not the
 one it cares about.** Every root is a module-level constant read at call time today, so
 `mock.patch.object` on the constant is enough — but a root left unpatched is silently the

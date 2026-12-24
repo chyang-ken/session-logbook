@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import tests  # noqa: F401
 from sources import markdown_plain
 from sources.markdown_plain import Text, pattern, plain, raw_pattern
 

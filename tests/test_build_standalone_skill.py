@@ -14,6 +14,7 @@ import zipfile
 REPO_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
+import tests  # noqa: E402,F401
 import build_standalone_skill  # noqa: E402
 
 

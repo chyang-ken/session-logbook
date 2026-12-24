@@ -13,6 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import tests  # noqa: E402,F401
 import search_bench as bench  # noqa: E402
 
 

@@ -16,10 +16,10 @@ import threading
 import unittest
 import urllib.parse
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+import tests
 import server
 import session_logbook_cli as cli
 from sources import anchored_transcript, claude_desktop, claude_window, handoff
@@ -301,7 +301,7 @@ class ApiFixture(WindowFixture):
 class HttpTests(ApiFixture):
     def setUp(self):
         super().setUp()
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.httpd = tests.HandlerServer(("127.0.0.1", 0), server.Handler)
         self.port = self.httpd.server_address[1]
         patch = mock.patch.object(server, "PORT", self.port)
         patch.start()

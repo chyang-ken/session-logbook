@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import unittest
+import tests  # noqa: F401
 
 
 INDEX_HTML = Path(__file__).resolve().parents[1] / "index.html"

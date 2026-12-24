@@ -3,6 +3,7 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+import tests  # noqa: F401
 from sources import antigravity as ag
 
 FIXTURES = Path(__file__).parent / "fixtures" / "antigravity"

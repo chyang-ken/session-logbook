@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import tests  # noqa: F401
 import session_logbook_cli as cli
 
 

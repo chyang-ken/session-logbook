@@ -3,6 +3,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import unittest
+import tests  # noqa: F401
 
 
 class CardProjectLabelTests(unittest.TestCase):

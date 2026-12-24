@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+import tests  # noqa: F401
 from sources import claude_history
 
 

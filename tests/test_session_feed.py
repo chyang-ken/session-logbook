@@ -5,6 +5,7 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest import mock
 
+import tests  # noqa: F401
 from sources import session_feed
 
 

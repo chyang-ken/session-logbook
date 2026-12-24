@@ -17,6 +17,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import tests  # noqa: F401
 import server
 import session_logbook_cli as cli
 from sources import antigravity, codex, codex_history, devin, kimi, pi
