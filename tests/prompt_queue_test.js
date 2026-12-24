@@ -41,10 +41,19 @@ let selectionStart = null; let selecting = true; const selected = new Set(); Dat
     context, run,
     plain: code => JSON.parse(JSON.stringify(run(code))),
     texts: () => run('items.map(item => item.text).join("|")'),
-    add: text => run(`change(() => { const time = nextTime(); items.push({id: newId(), text: ${JSON.stringify(text)}, collapsed: false, created: time, modified: time}); })`),
-    edit: (from, to) => run(`{ const item = items.find(entry => entry.text === ${JSON.stringify(from)});
-      change(() => { item.text = ${JSON.stringify(to)}; });
-      change(() => { commitEdit(item, ${JSON.stringify(from)}); }); }`),
+    // Values go in as variables, never spliced into the code.
+    signature(raw) { context.input = {raw}; return run('textSignature(input.raw)'); },
+    add(text) {
+      context.input = {text};
+      return run(`change(() => { const time = nextTime();
+        items.push({id: newId(), text: input.text, collapsed: false, created: time, modified: time}); })`);
+    },
+    edit(from, to) {
+      context.input = {from, to};
+      run(`{ const item = items.find(entry => entry.text === input.from);
+        change(() => { item.text = input.to; });
+        change(() => { commitEdit(item, input.from); }); }`);
+    },
   };
 }
 const saved = () => JSON.parse(storage.get('qq.items'));
@@ -53,7 +62,7 @@ const saved = () => JSON.parse(storage.get('qq.items'));
 // apart, end at the moment of migration, and are marked as guesses.
 const legacy = ['First', 'Second\nLine', 'Third', '   '];
 storage.set('qq.items', JSON.stringify(legacy));
-const signature = openTab().run(`textSignature(${JSON.stringify(JSON.stringify(legacy))})`);
+const signature = openTab().signature(JSON.stringify(legacy));
 storage.set('qq.folds', JSON.stringify({signature, positions: [1]}));
 let tab = openTab();
 assert.deepEqual(tab.plain('items.map(item => item.text)'), [...legacy].reverse());
@@ -120,7 +129,7 @@ tab.edit('First, edited again', 'First, edited');
 // forward again finds the times by text, and what it appended is the newest.
 assert.deepEqual(saved(), ['Second\nLine', '   ', 'Fourth', 'Third', 'First, edited']);
 const folds = JSON.parse(storage.get('qq.folds'));
-assert.equal(folds.signature, tab.run(`textSignature(${JSON.stringify(storage.get('qq.items'))})`));
+assert.equal(folds.signature, tab.signature(storage.get('qq.items')));
 assert.deepEqual(folds.positions, [0, 3]);
 storage.set('qq.items', JSON.stringify(['Third', 'First, edited', 'Second\nLine', 'Fourth', 'From old build']));
 tab = openTab();
