@@ -10,6 +10,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import tests  # noqa: F401
 from sources import codex, codex_history, history_index
 import session_logbook_cli as cli
 import test_codex_history as fixtures

@@ -6,10 +6,10 @@ import tempfile
 import threading
 import unittest
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+import tests
 import server
 import session_logbook_cli as cli
 from sources import pi, anchored_transcript, session_identity
@@ -152,7 +152,7 @@ class PiTests(unittest.TestCase):
         self.assertEqual(server.scan_sessions(), [])
 
     def test_http_endpoints_and_local_metadata(self):
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        httpd = tests.HandlerServer(("127.0.0.1", 0), server.Handler)
         port = httpd.server_address[1]
         with mock.patch.object(server, "PORT", port):
             thread = threading.Thread(target=httpd.serve_forever, daemon=True)

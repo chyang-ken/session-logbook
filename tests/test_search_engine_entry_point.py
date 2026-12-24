@@ -8,6 +8,7 @@ asks the engine, and only says which files to search and how to show a hit.
 import re
 import unittest
 from pathlib import Path
+import tests  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
 FILES = [ROOT / "server.py", ROOT / "session_logbook_cli.py", *sorted((ROOT / "sources").glob("*.py"))]

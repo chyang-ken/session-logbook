@@ -15,9 +15,10 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from unittest import mock
+import tests
 
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "release_flow.py"
 spec = importlib.util.spec_from_file_location("release_flow", SCRIPT)
@@ -173,7 +174,7 @@ class ReleaseFlowTests(unittest.TestCase):
 
     # ---- deploy ----
     def _serve(self):
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), _OK)
+        httpd = tests.HandlerServer(("127.0.0.1", 0), _OK)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)
@@ -181,7 +182,7 @@ class ReleaseFlowTests(unittest.TestCase):
 
     def _serve_slow(self, delay):
         handler = type("_Slow", (_SlowOK,), {"delay": delay})
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        httpd = tests.HandlerServer(("127.0.0.1", 0), handler)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)

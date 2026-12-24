@@ -9,6 +9,7 @@ existed. A check here is cheaper than noticing later, one option at a time.
 import argparse
 import unittest
 
+import tests  # noqa: F401
 import session_logbook_cli as cli
 
 

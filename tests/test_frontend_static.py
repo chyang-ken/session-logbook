@@ -3,6 +3,7 @@ import ast
 import re
 import unittest
 from pathlib import Path
+import tests  # noqa: F401
 
 
 INDEX_HTML = Path(__file__).resolve().parents[1] / "index.html"

@@ -11,6 +11,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import tests  # noqa: E402,F401
 from sources import claude_desktop as desktop  # noqa: E402
 from sources import session_identity  # noqa: E402
 

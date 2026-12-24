@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import tests  # noqa: F401
 from sources import kimi
 
 FIXTURES = Path(__file__).parent / "fixtures" / "kimi"

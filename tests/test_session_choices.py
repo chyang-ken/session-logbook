@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import tests  # noqa: F401
 import server
 import session_logbook_cli as cli
 from sources.session_identity import session_choices

@@ -4,6 +4,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+import tests  # noqa: F401
 from sources import codex
 
 FIXTURES = Path(__file__).parent / "fixtures" / "codex"

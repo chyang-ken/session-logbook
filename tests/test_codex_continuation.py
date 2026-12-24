@@ -8,10 +8,10 @@ import tempfile
 import threading
 import urllib.request
 import urllib.parse
-from http.server import ThreadingHTTPServer
 import unittest
 from unittest.mock import patch
 
+import tests
 import server
 import session_logbook_cli as cli
 from sources import codex, runtime_events
@@ -147,7 +147,7 @@ class ContinuationTests(unittest.TestCase):
         server._cache[str(self.old)] = codex.extract_metadata(self.old)
         self.stack.enter_context(patch.object(server, '_state', {}))
         self.stack.enter_context(patch.object(server, '_state_loaded', True))
-        httpd = ThreadingHTTPServer(('127.0.0.1', 0), server.Handler)
+        httpd = tests.HandlerServer(('127.0.0.1', 0), server.Handler)
         self.stack.enter_context(patch.object(server, 'PORT', httpd.server_port))
         worker = threading.Thread(target=httpd.serve_forever, daemon=True)
         worker.start()

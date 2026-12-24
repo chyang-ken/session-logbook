@@ -15,10 +15,10 @@ import tempfile
 import threading
 import unittest
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+import tests
 import server
 from sources import claude_desktop as desktop
 from sources import claude_history
@@ -453,7 +453,7 @@ class ConversationCacheTests(unittest.TestCase):
             self.addCleanup(patch.stop)
         server._conversation_memo.update(generation=None, at=0.0, index={}, by_record={})
         server.scan_sessions(force=True)
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.httpd = tests.HandlerServer(("127.0.0.1", 0), server.Handler)
         port = mock.patch.object(server, "PORT", self.httpd.server_address[1])  # Host check
         port.start()
         self.addCleanup(port.stop)

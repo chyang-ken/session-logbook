@@ -10,10 +10,10 @@ import tempfile
 import threading
 import unittest
 import urllib.request
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
 
+import tests
 import server
 
 SID = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
@@ -64,7 +64,7 @@ class ConversationFingerprintEndpointTests(unittest.TestCase):
         ]
         for p in self.patches:
             p.start()
-        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        self.httpd = tests.HandlerServer(("127.0.0.1", 0), server.Handler)
         self.port = self.httpd.server_address[1]
         # The handler only trusts requests whose Host matches the configured port
         port_patch = mock.patch.object(server, "PORT", self.port)

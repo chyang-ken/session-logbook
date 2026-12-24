@@ -23,6 +23,7 @@ from contextlib import ExitStack, closing
 from pathlib import Path
 from unittest import mock
 
+import tests  # noqa: F401
 import server
 from sources import antigravity, codex, codex_history, devin, kimi, markdown_plain, pi, search_text
 from tests.zstd_fixture import compress_in_place, zstd_available

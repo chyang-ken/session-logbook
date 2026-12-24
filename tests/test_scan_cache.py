@@ -13,6 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+import tests  # noqa: E402,F401
 import server  # noqa: E402
 import session_logbook_cli as cli  # noqa: E402
 

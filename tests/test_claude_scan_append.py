@@ -7,6 +7,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
+import tests  # noqa: F401
 import server
 
 

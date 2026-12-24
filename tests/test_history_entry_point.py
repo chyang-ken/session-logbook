@@ -7,6 +7,7 @@ import ast
 import re
 import unittest
 from pathlib import Path
+import tests  # noqa: F401
 
 ROOT = Path(__file__).resolve().parent.parent
 # Only the history layer itself may call the resolver; passing it as a callable is fine.

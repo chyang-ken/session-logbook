@@ -10,6 +10,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
+import tests  # noqa: F401
 from sources.markdown_plain import Text
 
 CASES = json.loads((Path(__file__).with_name("markdown_plain_cases.json")).read_text(encoding="utf-8"))["cases"]

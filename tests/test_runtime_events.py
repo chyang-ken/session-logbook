@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import tests  # noqa: F401
 from sources import runtime_events as events
 from scripts.setup_runtime_hooks import configured, EVENTS
 

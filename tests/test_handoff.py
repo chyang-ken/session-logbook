@@ -16,10 +16,10 @@ import unittest
 import urllib.error
 import urllib.request
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
-from http.server import ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
+import tests
 import server
 import session_logbook_cli as cli
 from sources import (antigravity, claude_desktop, claude_history, codex, devin, handoff, kimi,
@@ -243,7 +243,7 @@ class SurfaceTests(unittest.TestCase):
         claude_history._MEMORY.clear()
 
     def serve(self):
-        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        httpd = tests.HandlerServer(("127.0.0.1", 0), server.Handler)
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         self.addCleanup(httpd.server_close)
         self.addCleanup(httpd.shutdown)

@@ -16,6 +16,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+import tests  # noqa: F401
 import server
 import session_logbook_cli as cli
 from sources import anchored_transcript as at
