@@ -338,15 +338,16 @@ class FrontendGuardTests(unittest.TestCase):
         for item in ('conv-export-web', 'conv-export-local', 'conv-export-copy'):
             self.assertIn(f'id="{item}"', self.HTML)
         self.assertIn("handoff?for=web", self.HTML)
-        self.assertIn("handoff?for=local", self.HTML)
+        self.assertIn("save: true", self.HTML)
 
     def test_the_summary_item_and_raw_label_are_gone(self):
         self.assertNotIn('id="conv-export-brief"', self.HTML)
         self.assertNotIn('?brief=1', self.HTML)
         self.assertNotIn("'raw on' : 'raw'", self.HTML)
 
-    def test_a_blocked_clipboard_falls_back_to_a_file(self):
+    def test_a_blocked_clipboard_keeps_the_text_one_click_away(self):
         self.assertIn("Clipboard was blocked", self.HTML)
+        self.assertIn("label: 'Copy now'", self.HTML)
 
 
 if __name__ == "__main__":

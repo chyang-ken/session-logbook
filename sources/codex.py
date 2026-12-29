@@ -666,7 +666,9 @@ def extract_conversation(jsonl_path: Path) -> Optional[dict]:
                 if role == "user":
                     turns.append({
                         'source_path': entry['path'], 'source_line': entry['line'],
-                        "type": "system_notification" if author == 'harness' else "user",
+                        # An injected Skill body folds like Claude's instead of filling the page.
+                        "type": ("user" if author != 'harness' else "skill"
+                                 if text.lstrip().startswith('<skill>') else "system_notification"),
                         "text": _truncate(text, CONV_USER_MAX),
                         **({'branch_user_verified': False} if author == 'unknown' else {}),
                         "ts": ts,
@@ -776,7 +778,7 @@ def extract_conversation(jsonl_path: Path) -> Optional[dict]:
     }
 
 
-def extract_transcript(jsonl_path: Path) -> str:
+def extract_transcript(jsonl_path: Path, with_parent=False) -> str:
     """Token-optimized export using the same markdown shape as Claude extract_transcript.
 
     user / assistant are not truncated because messages are the core signal in export;
@@ -788,9 +790,12 @@ def extract_transcript(jsonl_path: Path) -> str:
     if meta_raw is None:
         return ""
 
-    from sources import codex_history
+    from sources import codex_history, side_chat
     # A branch (fork or side chat) exports its own records only; the header points at the parent.
-    history = codex_history.export_scope(jsonl_path, codex_history.load(jsonl_path))
+    history = codex_history.load(jsonl_path)
+    scope = codex_history.export_scope(jsonl_path, history)
+    if not with_parent:
+        history = scope
     records = history['records']
 
     # Pair function_call_output / custom_tool_call_output
@@ -906,8 +911,11 @@ def extract_transcript(jsonl_path: Path) -> str:
     header = (f"# Session {sid}\n"
               f"Project: {project_path}\n"
               f"Raw lines: {total_lines}\n")
-    branch = history.get("branch")
-    if branch:
+    branch = scope.get("branch")
+    aside = side_chat.codex_info(scope)
+    if aside:
+        header += side_chat.preface(aside, with_parent) + "\n"
+    elif branch:
         header += codex_history.branch_sentence(branch) + "\n"
     header += "\n"
     warning = "# CONTEXT_INCOMPLETE: " + json.dumps(history["issues"]) + "\n" if not history["complete"] else ""

@@ -19,6 +19,9 @@ Each row of each member record gets exactly one role:
   client's relation label (rewind, continuation, compaction) is reported as recorded.
 * ``own``: everything else.
 
+A window built for an export of a side chat has a fourth role, ``parent``: the rows its first
+file copied from the session it was opened from (`own_part`). The reader never builds one.
+
 One exception keeps real history visible. When member k+1 had already started before the
 last of those rows was written, the two files ran side by side rather than one replacing the
 other's end (seen once, after a compaction: 205 user turns kept going in the older file). The
@@ -73,8 +76,9 @@ class Window:
     demand.
     """
 
-    def __init__(self, members):
-        # members: [{'id', 'relation', 'path'}] oldest first, current last.
+    def __init__(self, members, parent_cut=None):
+        # members: [{'id', 'relation', 'path'}] oldest first, current last. `parent_cut` is the
+        # last line of the first file that belongs to a side chat's parent.
         self.parts = [dict(member, path=str(Path(member['path']).resolve())) for member in members]
         self.values = [claude_history.summary(part['path']) for part in self.parts]
         self.issues = []
@@ -83,6 +87,9 @@ class Window:
         self._parallel = {}     # k -> (first line, last line) of rows that ran beside part k+1
         self._read_cache = {}
         self._classify()
+        if parent_cut:
+            self.roles[0].update({row['line']: 'parent' for row in self.values[0]['rows']
+                                  if row['line'] <= parent_cut})
         self._facts = [self._part_rows(k) for k in range(len(self.parts))]
         self.user_turns = [facts['user_turns'] for facts in self._facts]
         self.offsets = [sum(self.user_turns[:k]) for k in range(len(self.parts))]
@@ -165,7 +172,7 @@ class Window:
         _, rows, _ = claude_history.selected(self.parts[k]['path'])
         roles = self.roles[k]
         facts = {'user_turns': 0, 'first_own': None, 'last_own': None, 'first_user': None,
-                 'counts': {'own': 0, 'inherited': 0, 'not_carried': 0},
+                 'counts': {'own': 0, 'inherited': 0, 'not_carried': 0, 'parent': 0},
                  'dropped_first': None, 'dropped_last': None, 'dropped_rows': 0,
                  'dropped_users': 0, 'dropped_last_user': None, 'dropped_reply': False,
                  'parallel_users': 0, 'late_repeats': 0}
@@ -174,6 +181,8 @@ class Window:
             role = roles.get(row['line'], 'own')
             if row['uuid']:
                 facts['counts'][role] += 1
+            if role == 'parent':
+                continue
             if role == 'not_carried':
                 facts['dropped_first'] = facts['dropped_first'] or row
                 facts['dropped_last'] = row
@@ -235,7 +244,7 @@ class Window:
                 'first_turn_number': self.offsets[k] + 1 if self.user_turns[k] else None,
                 'first_message': (first_message[:FIRST_MESSAGE_CHARS] +
                                   ('…' if len(first_message) > FIRST_MESSAGE_CHARS else '')),
-                'rows': dict(facts['counts'])}
+                'rows': {role: n for role, n in facts['counts'].items() if n or role != 'parent'}}
 
     def manifest(self, conversation_id=None):
         parts = [self.part_facts(k) for k in range(len(self.parts))]
@@ -344,24 +353,35 @@ class Window:
         return "\n".join(lines)
 
 
-def build(members):
+def build(members, parent_cut=None):
     """A `Window` for `members` (oldest first), reused while none of the files change.
 
     The cache holds one window per conversation (its member ids): a newer signature replaces
     the entry, so a live file that grows on every poll never piles up windows.
     """
     members = [dict(member) for member in members]
-    identity = tuple((m['id'], m.get('relation'), str(Path(m['path']).resolve())) for m in members)
-    signature = tuple(json.dumps(claude_history.summary(path)['signature']) for _, _, path in identity)
+    files = tuple((m['id'], m.get('relation'), str(Path(m['path']).resolve())) for m in members)
+    signature = tuple(json.dumps(claude_history.summary(path)['signature']) for _, _, path in files)
+    identity = (files, parent_cut)
     with _CACHE_LOCK:
         cached = _CACHE.get(identity)
         if cached is not None and cached[0] == signature:
             _CACHE.move_to_end(identity)
             return cached[1]
-    window = Window(members)
+    window = Window(members, parent_cut)
     with _CACHE_LOCK:
         _CACHE[identity] = (signature, window)
         _CACHE.move_to_end(identity)
         while len(_CACHE) > _CACHE_SIZE:
             _CACHE.popitem(last=False)
     return window
+
+
+def own_part(window):
+    """The window without the parent's part when it is a side chat's; otherwise the same window."""
+    from sources import side_chat
+    aside = side_chat.describe(window.parts[0]['path'], 'claude')
+    if not aside or not aside['verified']:
+        return window
+    return build([{key: part.get(key) for key in ('id', 'relation', 'path')} for part in window.parts],
+                 parent_cut=aside['cut'])

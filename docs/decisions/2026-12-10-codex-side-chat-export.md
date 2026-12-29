@@ -3,6 +3,10 @@
 Amended 2026-12-11. The first version covered side-chat exports only. The amendment and the
 reason for it are recorded under "2026-12-11: one rule for both kinds of branch".
 
+Side chats changed again on 2026-12-28: their exports also quote the parent's last exchange and
+can include the parent on request, and Claude side chats follow the same rule. See
+[`2026-12-28-side-chat-exports.md`](2026-12-28-side-chat-exports.md).
+
 ## Decision
 
 **A Codex user fork and a Codex Desktop side chat are one kind of session: a branch.**

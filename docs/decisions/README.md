@@ -25,6 +25,9 @@ never seen the work can tell which record answers their question.
 
 ### Session identity — what counts as one conversation, and what counts as one turn
 
+- [`2026-12-28-side-chat-exports.md`](2026-12-28-side-chat-exports.md) — Claude and Codex side
+  chats export their own part, a pointer to the parent and the parent's last exchange; how a
+  Claude side chat's branch point is proven; why a local export is saved here and its path copied.
 - [`2026-12-10-codex-side-chat-export.md`](2026-12-10-codex-side-chat-export.md) — a Codex
   user fork and side chat are one kind of branch session; what precedes the branch point is
   the parent's. The reader shows it; exports, search, cards and completeness use the branch's

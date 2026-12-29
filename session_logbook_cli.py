@@ -30,7 +30,7 @@ from sources import codex as codex_source
 from sources import devin as dashboard_only_source
 from sources import kimi as kimi_source
 from sources import pi as pi_source
-from sources import transcript_io
+from sources import side_chat, transcript_io
 
 
 # The sources an Agent can reach through this CLI. The dashboard reads one more (Devin
@@ -953,8 +953,11 @@ def _observed_terminal(item: dict) -> str:
 
 def _codex_context(path, after_line=0, cursor_source_path=None, historical_terminal=False,
                    records=None, issues=None, relations=None, first_turn=None, last_turns=None,
-                   scope=None):
-    """`scope` is codex_history.export_scope()'s answer for callers that pass `records`."""
+                   scope=None, with_parent=False, quoted=None):
+    """`quoted` is the parent's last exchange when `records` starts a side chat.
+
+    `scope` is codex_history.export_scope()'s answer for callers that pass `records`.
+    """
     from sources import codex_history
     if records is None and (cursor_source_path or str(after_line).startswith('cx1:')):
         source, line = cursor_source_path, after_line
@@ -982,9 +985,13 @@ def _codex_context(path, after_line=0, cursor_source_path=None, historical_termi
                                   issues=plan['issues'],
                                   relations={s['path']: s.get('relation') for s in plan['segments']},
                                   first_turn=first_turn, last_turns=last_turns, scope=plan)
-    history = (codex_history.export_scope(path, codex_history.load(path))
-               if records is None else None)
-    scope = history if history is not None else scope
+    history = codex_history.load(path) if records is None else None
+    if history is not None:
+        scope = codex_history.export_scope(path, history)
+        if not with_parent:
+            history = scope
+            if not int(after_line):
+                quoted = side_chat.quoted_exchange(side_chat.codex_info(scope))
     rows = history['records'] if history is not None else records
     issues = history['issues'] if history is not None else (issues or [])
     changed = bool(cursor_source_path and
@@ -1025,7 +1032,8 @@ def _codex_context(path, after_line=0, cursor_source_path=None, historical_termi
         for source, entries in source_segments.items()]}
     branch = (scope or {}).get('branch')
     header = [anchored_transcript.digest_header(Path(path).resolve(), 'codex',
-              source_files=codex_history.references(path, manifest), scope=scope),
+              source_files=codex_history.references(path, manifest), scope=scope,
+              with_parent=with_parent),
               '# SESSION_ID: ' + str(meta.get('id')), '# PROJECT: ' + str(meta.get('project_path') or ''),
               '# FORKED_FROM: ' + json.dumps(codex_history.fork_lineage(codex_source._read_session_meta(path))),
               *(['# BRANCH_OF: ' + json.dumps(branch)] if branch else []),
@@ -1041,14 +1049,16 @@ def _codex_context(path, after_line=0, cursor_source_path=None, historical_termi
               '# HISTORICAL_TERMINAL_NOT_CURRENT_STATE: ' + _observed_terminal(meta) if historical_terminal else '# EXPLICIT_TERMINAL: ' + _observed_terminal(meta),
               '# Physical line anchors belong to the accompanying source file.',
               '# A quiet file is not proof of liveness or task completion.']
-    return '\n'.join(header) + '\n\n' + (body or '[NO NEW RENDERED CONTENT]')
+    return '\n\n'.join(['\n'.join(header), *([quoted] if quoted and not turn_notes else []),
+                        body or '[NO NEW RENDERED CONTENT]'])
 
 
 def _observe_codex(path, args):
     from sources import codex_history, runtime_events
     from sources import history_index
     # A branch observes its own records; the parent's part is not part of it.
-    plan = codex_history.export_scope(path, history_index.plan(path, codex_history.resolve))
+    whole = history_index.plan(path, codex_history.resolve)
+    plan = codex_history.export_scope(path, whole)
     codex_history.require_complete(plan)
     sid = session_metadata(path)['id']
     segments = [s for s in plan['segments'] if s['session_id'] == sid]
@@ -1102,7 +1112,13 @@ def _observe_codex(path, args):
         last = row['line']
     body_rows = [row for row in page_rows if row['line'] >= max(1, conversation)]
     # A page advances to this segment's end for conversation, independently of native paging.
-    context_rows = body_rows
+    context_rows, quoted = body_rows, None
+    if source is None and index == 0 and side_chat.codex_info(plan):
+        kept = {s['path'] for s in plan['segments']}
+        parent_rows = [row for s in whole['segments'] if s['path'] not in kept
+                       for row in history_index.window(s)]
+        quoted = side_chat.quoted_exchange(side_chat.codex_info(
+            {**plan, 'last_exchange': side_chat.codex_exchange(parent_rows)}))
     if source is None and index == 0:
         inherited = []
         for prior in plan['segments']:
@@ -1111,7 +1127,7 @@ def _observe_codex(path, args):
             inherited.extend(history_index.window(prior))
         context_rows = inherited + context_rows
     text = _codex_context(Path(segment['path']), records=context_rows, historical_terminal=True,
-                          scope=plan)
+                          scope=plan, quoted=quoted)
     result = {'source': 'codex', 'session_id': sid, 'transcript_path': segment['path'],
         'context_complete': True, 'history_issues': [],
         'history_cache': plan.get('cache', 'disabled'),
@@ -1129,11 +1145,13 @@ def _observe_codex(path, args):
 
 def render_context(path: Path, after_line: int = 0, historical_terminal: bool = False,
                    cursor_source_path=None, target=None, delta: bool = False,
-                   first_turn=None, last_turns=None) -> str:
+                   first_turn=None, last_turns=None, with_parent: bool = False) -> str:
     item = session_metadata(path)
+    if with_parent and side_chat.describe(path, item["source"]) is None:
+        raise ValueError("--with-parent only applies to a side chat")
     if item["source"] == "codex":
         return _codex_context(path, after_line, cursor_source_path, historical_terminal,
-                              first_turn=first_turn, last_turns=last_turns)
+                              first_turn=first_turn, last_turns=last_turns, with_parent=with_parent)
     input_cursor = after_line
     changed = False
     after_line = int(after_line)
@@ -1183,7 +1201,7 @@ def render_context(path: Path, after_line: int = 0, historical_terminal: bool = 
     elif item["source"] == "antigravity":
         body = anchored_transcript.render_antigravity(path)
     else:
-        body = anchored_transcript.render_claude(path, first=after_line)
+        body = anchored_transcript.render_claude(path, first=after_line, with_parent=with_parent)
     # Pi can switch branches inside one file. Return the complete selected branch
     # on follow rather than pretending an append-only cursor preserves its context.
     if item["source"] not in {"pi", "claude"}:
@@ -1192,7 +1210,10 @@ def render_context(path: Path, after_line: int = 0, historical_terminal: bool = 
     # the cursor already removed instead of second-guessing it, and RETURNED_CONTENT below
     # keeps describing what the caller receives.
     body, turn_notes = anchored_transcript.slice_from_turn(body, first_turn, last_turns)
-    header = anchored_transcript.digest_header(path.resolve(), item["source"])
+    header = anchored_transcript.digest_header(path.resolve(), item["source"], with_parent=with_parent)
+    # The parent's last exchange opens a read that starts at the side chat's own start.
+    quoted = ("" if with_parent or after_line or turn_notes or item["source"] != "claude" else
+              side_chat.quoted_exchange(side_chat.describe(path, "claude")))
     records = " ".join(
         f"{record['id']}{'*' if record.get('is_current') else ''}"
         f"{'(' + record['relation'] + ')' if record.get('relation') else ''}"
@@ -1248,7 +1269,8 @@ def render_context(path: Path, after_line: int = 0, historical_terminal: bool = 
           if ag_removed else []),
         "# A quiet file is not proof that its Agent is still running or has finished.",
     ])
-    return header + "\n" + observation + "\n\n" + (body or "[NO NEW RENDERED CONTENT]")
+    return "\n\n".join([header + "\n" + observation, *([quoted] if quoted else []),
+                        body or "[NO NEW RENDERED CONTENT]"])
 
 
 def _window_part_note(item: dict, facts: dict) -> list:
@@ -1284,13 +1306,19 @@ def wants_whole_window(args, target) -> bool:
     return server.conversation_window(target)[0] is not None
 
 
-def render_window_context(target: str, first_turn=None, last_turns=None) -> str:
+def render_window_context(target: str, first_turn=None, last_turns=None, with_parent=False) -> str:
     """The whole conversation a window id names: every file once, in order, one [U#] numbering.
 
     The cursor lines still describe the current record, because new activity only lands
     there: a caller that goes on to `follow` keeps the contract it has always had.
     """
     window, facts, _ = server.conversation_window(target)
+    aside = side_chat.describe(window.parts[0]["path"], "claude")
+    if with_parent and aside is None:
+        raise ValueError("--with-parent only applies to a side chat")
+    if not with_parent:
+        window = server.claude_window.own_part(window)
+    pointer = side_chat.preface(aside, with_parent) if aside and not (first_turn or last_turns) else ""
     conversation_id = (facts or {}).get("conversation_id") or target
     current = window.parts[-1]
     current_path = Path(current["path"])
@@ -1317,7 +1345,8 @@ def render_window_context(target: str, first_turn=None, last_turns=None) -> str:
         f"# NEXT_CURSOR is a line of F{n} ({current['id']}); follow that record id with it.",
         "# A quiet file is not proof that its Agent is still running or has finished.",
     ])
-    return window.header(conversation_id) + "\n" + observation + "\n\n" + (body or "[NO NEW RENDERED CONTENT]")
+    return "\n\n".join([window.header(conversation_id) + "\n" + observation,
+                        *([pointer] if pointer else []), body or "[NO NEW RENDERED CONTENT]"])
 
 
 def read_evidence(path: Path, line: int, context: int = 1, max_chars: int = 12_000) -> str:
@@ -1471,6 +1500,10 @@ def build_parser():
     scope.add_argument("--whole-conversation", action="store_true",
                        help="read every file of the conversation this id belongs to as one "
                             "window; works with a record id or a conversation id")
+    context.add_argument("--with-parent", action="store_true",
+                         help="for a side chat, also include the earlier part that belongs to "
+                              "the session it was opened from (the default points at it and "
+                              "quotes only its last exchange)")
     context.add_argument("--handoff", action="store_true",
                          help="fit the snapshot into --budget characters for a handoff: recent "
                               "turns verbatim, earlier turns reduced to the user's words and each "
@@ -1621,6 +1654,9 @@ def main(argv=None) -> int:
                                    if scope.get('branch') else {}))
             if metadata['source'] == 'claude':
                 metadata.update(claude_history.describe(path))
+                aside = side_chat.describe(path, 'claude')
+                if aside:
+                    metadata['branch'] = side_chat.public(aside)
                 window, window_facts, index = server.conversation_window(metadata.get("id"))
                 if window is not None:
                     metadata["window"] = window.manifest((window_facts or {}).get("conversation_id"))
@@ -1635,7 +1671,8 @@ def main(argv=None) -> int:
             first_turn = anchored_transcript.parse_turn_ref(from_turn) if from_turn else None
             if wants_whole_window(args, target):
                 snapshot = render_window_context(target, first_turn=first_turn,
-                                                 last_turns=getattr(args, "last_turns", None))
+                                                 last_turns=getattr(args, "last_turns", None),
+                                                 with_parent=getattr(args, "with_parent", False))
             else:
                 snapshot = render_context(path,
                                           first_turn=first_turn,
@@ -1643,7 +1680,8 @@ def main(argv=None) -> int:
                                           after_line=args.after_line,
                                           cursor_source_path=args.cursor_source_path,
                                           target=target,
-                                          delta=getattr(args, "delta", False))
+                                          delta=getattr(args, "delta", False),
+                                          with_parent=getattr(args, "with_parent", False))
             if getattr(args, "handoff", False):
                 snapshot, _ = handoff.fit(snapshot, args.budget or handoff.DEFAULT_BUDGET)
             print(snapshot)

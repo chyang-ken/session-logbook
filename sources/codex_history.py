@@ -259,6 +259,11 @@ def export_scope(path, history):
               'branch': branch, 'parent_history': {'files': files, 'issues': prefix_issues}}
     if 'records' in history:
         scoped['records'] = [r for r in history['records'] if r['path'] in own_paths]
+        if branch['kind'] == 'side_chat':
+            # The one thing of the parent's an export quotes (sources/side_chat.py).
+            from sources import side_chat
+            scoped['last_exchange'] = side_chat.codex_exchange(
+                [r for r in history['records'] if r['path'] not in own_paths])
     return scoped
 
 
