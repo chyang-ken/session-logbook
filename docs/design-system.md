@@ -116,6 +116,9 @@ font-mono:  self-hosted JetBrains Mono / Fira Code / SF Mono / Menlo / PingFang 
 - code block / inline code / git status letters
 - **chrome controls / labels**: the top-bar filter trigger (`.source-filter-trigger` "All Sessions"), toggle labels (`.oneshot-toggle` "Hide 1-round"), count, source badges (`.source-chip`), caret, recent-days chip — **chrome speaks mono, uniformly**. Note: using `inherit` / not declaring a font inherits the body's sans, which is the wrong font for a chrome element; you must explicitly set `var(--font-mono)` (judge by the **actual rendered** font, not by whether a token was used — many elements inherit from a mono parent and are already correct).
 
+**Form controls inherit**: buttons and inputs do not take the page font by themselves; a base rule gives
+them `font-family: inherit`, so a control without its own font never falls back to Arial.
+
 **When to use sans**:
 - headings, body text, filename / path text (filenames use `.file-rel` = `var(--font-body)` sans, same font as body; this used to hardcode a separate system font stack and has been pulled back into the token)
 - conversation-view body
@@ -194,6 +197,10 @@ count, checked progress, bottom 2px progress fill, and `Stop` / `Resume` / `Retr
   file details, and verbose multi-file stream summary) into the on-demand Details
   popover. Keep active warnings, earlier-record banners, fork lineage, and single-file
   jump notices visible in `.conv-notices`.
+- `.conv-notices` sets the size, color and link style of every notice line (12px, `--text-2`).
+  A new notice needs no style of its own; do not rely on a wrapper class for its size.
+- The navigation row is 11px throughout. At `<= 960px` (also a zoomed-in window) the title keeps
+  the first row and the actions move to a second one, with their menus opening from its left edge.
 - Collapse `.conv-head-find` by default; expand it via the Find trigger, `Cmd/Ctrl+F`,
   or `seedConvFind`.
 - Group 3+ consecutive tool calls into an expandable `.conv-tools-grouped` summary bar

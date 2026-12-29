@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -35,7 +36,7 @@ from sources import markdown_plain, search_engine
 from sources import pi as pi_source
 from sources import handoff, redact
 from sources import scan_cache, search_text
-from sources import session_identity, session_feed
+from sources import session_identity, session_feed, side_chat
 from sources import transcript_io
 
 # ---------- Config ----------
@@ -1646,9 +1647,15 @@ def _transcript_event_block(event):
     return f'## {label}\n{event["text"]}\n'
 
 
-def extract_transcript(jsonl_path: Path) -> str:
-    """Present the shared Claude model as Markdown, retaining authored text in full."""
-    body, model = transcript_body(jsonl_path)
+def extract_transcript(jsonl_path: Path, with_parent=False) -> str:
+    """Present the shared Claude model as Markdown, retaining authored text in full.
+
+    A side chat holds its own records under a pointer to its parent (sources/side_chat.py).
+    """
+    aside = side_chat.describe(jsonl_path, "claude")
+    own_only = bool(aside and aside["verified"] and not with_parent)
+    body, model = transcript_body(
+        jsonl_path, records=side_chat.own_records(jsonl_path, aside) if own_only else None)
     project_path = model['project_path']
     total_lines = claude_history.summary(jsonl_path)['physical_lines']
 
@@ -1656,6 +1663,10 @@ def extract_transcript(jsonl_path: Path) -> str:
               f'Project: {project_path or "(unknown)"}\n'
               f'Raw lines: {total_lines}\n\n')
     history = claude_history.describe(jsonl_path)
+    if aside:
+        header += side_chat.preface(aside, with_parent) + '\n\n'
+    if own_only:
+        history['source_files'] = side_chat.own_overlap(jsonl_path, aside, history['source_files'])
     header += ('History: selected file only; shared history does not establish '
                'continuation or fork. Other source branches are not merged.\n')
     for source in history.get('source_files', []):
@@ -1753,45 +1764,51 @@ _SOURCE_LABELS = {"claude": "Claude Code", "codex": "Codex", "kimi": "Kimi Code"
                   "antigravity": "Antigravity", "devin": "Devin"}
 
 
-def markdown_transcript(jsonl_path: Path) -> str:
-    """The human-readable Markdown export for any source."""
+def markdown_transcript(jsonl_path: Path, with_parent=False) -> str:
+    """The human-readable Markdown export for any source.
+
+    `with_parent` keeps the parent's part of a side chat; it changes nothing else.
+    """
     if devin_source.is_devin_path(jsonl_path):
         return devin_source.extract_transcript(jsonl_path)
     if codex_source.is_codex_path(jsonl_path):
-        return codex_source.extract_transcript(jsonl_path)
+        return codex_source.extract_transcript(jsonl_path, with_parent=with_parent)
     if ag_source.is_antigravity_path(jsonl_path):
         return ag_source.extract_transcript(jsonl_path)
     if kimi_source.is_kimi_path(jsonl_path):
         return kimi_source.extract_transcript(jsonl_path)
     if pi_source.is_pi_path(jsonl_path):
         return pi_source.extract_transcript(jsonl_path)
-    return extract_transcript(jsonl_path)
+    return extract_transcript(jsonl_path, with_parent=with_parent)
 
 
-def anchored_body(jsonl_path: Path):
+def anchored_body(jsonl_path: Path, with_parent=False):
     """(source, anchored transcript body) for any source, without the download header."""
     if devin_source.is_devin_path(jsonl_path):
         return "devin", devin_source.render_context(jsonl_path)
     if codex_source.is_codex_path(jsonl_path):
-        return "codex", anchored_transcript.render_codex(jsonl_path)
+        return "codex", anchored_transcript.render_codex(jsonl_path, with_parent=with_parent)
     if ag_source.is_antigravity_path(jsonl_path):
         return "antigravity", anchored_transcript.render_antigravity(jsonl_path)
     if kimi_source.is_kimi_path(jsonl_path):
         return "kimi", anchored_transcript.render_kimi(jsonl_path)
     if pi_source.is_pi_path(jsonl_path):
         return "pi", anchored_transcript.render_pi(jsonl_path)
-    return "claude", anchored_transcript.render_claude(jsonl_path)
+    return "claude", anchored_transcript.render_claude(jsonl_path, with_parent=with_parent)
 
 
-def anchored_download(jsonl_path: Path):
+def anchored_download(jsonl_path: Path, with_parent=False):
     """(source, anchored transcript with its self-describing header).
 
     The header goes on the download artifact only, never into the render body, which keeps
     byte-level parity with the offline pipeline. Devin's renderer carries its own header.
     """
-    src, body = anchored_body(jsonl_path)
-    text = body if src == "devin" else anchored_transcript.digest_header(jsonl_path, src) + "\n\n" + body
-    return src, text
+    src, body = anchored_body(jsonl_path, with_parent)
+    if src == "devin":
+        return src, body
+    quoted = "" if with_parent else side_chat.quoted_exchange(side_chat.describe(jsonl_path, src))
+    header = anchored_transcript.digest_header(jsonl_path, src, with_parent=with_parent)
+    return src, "\n\n".join(part for part in (header, quoted, body) if part or part is body)
 
 
 def conversation_window(target):
@@ -1823,7 +1840,7 @@ def conversation_window(target):
     return window, facts, index
 
 
-def export_window(sid, qs):
+def export_window(sid, qs, with_parent=False):
     """The window an export covers, or None for a single-record export.
 
     A conversation id exports its whole window; a record id exports exactly that record.
@@ -1839,10 +1856,93 @@ def export_window(sid, qs):
     if scope != "window" and not is_conversation_id:
         return None, None
     window, facts, _ = conversation_window(sid)
-    return (window, (facts or {}).get("conversation_id")) if window else (None, None)
+    if window is None:
+        return None, None
+    return (window if with_parent else claude_window.own_part(window),
+            (facts or {}).get("conversation_id"))
 
 
-def window_markdown(window, conversation_id=None, include_not_carried=True, with_paths=True):
+class ExportRefused(ValueError):
+    """The request asks for something this session does not have (HTTP 400)."""
+
+
+def wants_parent(jsonl_path, qs):
+    """Whether an export was asked to include a side chat's parent (`with_parent=1`).
+
+    Refused for a session that is not a side chat: a parameter accepted and then ignored would
+    pass for an answer.
+    """
+    if (qs.get("with_parent") or ["0"])[0] not in ("1", "true", "yes"):
+        return False
+    source = ("codex" if codex_source.is_codex_path(jsonl_path) else
+              "claude" if Path(PROJECTS_DIR).resolve() in Path(jsonl_path).resolve().parents else None)
+    if not side_chat.describe(jsonl_path, source):
+        raise ExportRefused("with_parent only applies to a side chat")
+    return True
+
+
+def session_handoff(sid, jsonl_path, qs, reader):
+    """`(masked text, info, masked count, window)`: one session's handoff, for the page or a file."""
+    with_parent = wants_parent(jsonl_path, qs)
+    window, conversation_id = export_window(sid, qs, with_parent)
+    text, info = (window_handoff_text(window, conversation_id, reader, with_parent) if window is not None
+                  else handoff_text(jsonl_path, reader, with_parent))
+    text, masked = redact.mask(text)
+    return text, info, masked, window
+
+
+def handoff_headers(text, info, masked, window):
+    """What a handoff did to the session, for the page to say (`/handoff`, `/export`)."""
+    return {
+        "X-Handoff-Mode": info["mode"],
+        "X-Handoff-Chars": str(len(text)),
+        "X-Full-Chars": str(info["full_chars"]),
+        "X-Handoff-Recent": str(info.get("recent") or ""),
+        "X-Handoff-Turns": str(info.get("turns") or ""),
+        "X-Redacted": str(masked),
+        "X-Window-Parts": str(len(window.parts) if window is not None else 1),
+    }
+
+
+def _export_dir():
+    """Where the page saves exported files: beside the state file in use, so it follows a rebind."""
+    return STATE_FILE.parent / "exports"
+
+
+def export_file_name(title, sid, *variants):
+    """`<title>-<session id>[-variant].txt`, safe to paste into a prompt or a shell.
+
+    The name says which session and which variant, never when: exporting again replaces the
+    same file with the newer text instead of piling up copies, and the path stays good.
+    """
+    def safe(value):
+        return re.sub(r"[^\w.]+", "-", str(value or "")).strip("-._")
+    stem = "-".join(part for part in (safe(title)[:50].strip("-._"), safe(sid)[:80], *variants) if part)
+    return f"{stem}.txt"
+
+
+def save_export(text, name):
+    """Write one export for this user only and return its path; a partial file is never visible."""
+    folder = _export_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    data = text.encode("utf-8")
+    handle, temporary = tempfile.mkstemp(dir=folder, prefix=".export-")  # created 0600
+    try:
+        with os.fdopen(handle, "wb") as stream:
+            stream.write(data)
+        if Path(temporary).stat().st_size != len(data):
+            raise OSError("the export was not written completely")
+        target = folder / name
+        os.replace(temporary, target)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+    return target
+
+
+def window_markdown(window, conversation_id=None, include_not_carried=True, with_paths=True,
+                    with_parent=False):
     """The whole window as Markdown for people: every record once, in order, seams named.
 
     `with_paths=False` leaves local file paths out, for a copy that leaves the machine.
@@ -1856,6 +1956,9 @@ def window_markdown(window, conversation_id=None, include_not_carried=True, with
            + (", and what a file did not carry into the next one is kept under its own heading.\n"
               if include_not_carried else
               ". What a file did not carry into the next one is left out and named at each seam.\n")]
+    aside = side_chat.describe(window.parts[0]["path"], "claude")
+    if aside:
+        out.append(side_chat.preface(aside, with_parent, with_paths) + "\n")
     for k, part in enumerate(facts["parts"]):
         out.append(f"# File {k + 1} of {n}{' (current)' if part['is_current'] else ''}: "
                    f"{part['first_ts'] or '?'} -> {part['last_ts'] or '?'}, {part['user_turns']} user turns\n"
@@ -1874,22 +1977,28 @@ def window_markdown(window, conversation_id=None, include_not_carried=True, with
     return "\n".join(out)
 
 
-def window_anchored_download(window, conversation_id=None, with_paths=True):
+def window_anchored_download(window, conversation_id=None, with_paths=True, with_parent=False):
     """The window as one anchored file for a tool on this machine."""
-    return window.header(conversation_id, with_paths=with_paths) + "\n\n" + window.render_anchored()
+    aside = side_chat.describe(window.parts[0]["path"], "claude")
+    pointer = side_chat.preface(aside, with_parent, with_paths) if aside else ""
+    return "\n\n".join(part for part in (window.header(conversation_id, with_paths=with_paths),
+                                         pointer, window.render_anchored()) if part)
 
 
-def window_handoff_text(window, conversation_id=None, reader="web"):
+def window_handoff_text(window, conversation_id=None, reader="web", with_parent=False):
     """`handoff_text` for a whole window; same budgets, same fitting, one header for all files."""
     if reader == "local":
-        return handoff.fit(window_anchored_download(window, conversation_id), HANDOFF_LOCAL_BUDGET)
+        return handoff.fit(window_anchored_download(window, conversation_id, with_parent=with_parent),
+                           HANDOFF_LOCAL_BUDGET)
     # A web chat cannot open local files, so no local path goes into its copy.
-    markdown = window_markdown(window, conversation_id, include_not_carried=False, with_paths=False)
+    markdown = window_markdown(window, conversation_id, include_not_carried=False, with_paths=False,
+                               with_parent=with_parent)
     if len(markdown) <= HANDOFF_WEB_BUDGET:
         return markdown, {"mode": "full", "budget": HANDOFF_WEB_BUDGET,
                           "chars": len(markdown), "full_chars": len(markdown)}
     head_room = 400
-    text, info = handoff.fit(window_anchored_download(window, conversation_id, with_paths=False),
+    text, info = handoff.fit(window_anchored_download(window, conversation_id, with_paths=False,
+                                                      with_parent=with_parent),
                              HANDOFF_WEB_BUDGET - head_room, anchored=False)
     head = (f"# HANDOFF of a Claude Code conversation saved as {len(window.parts)} files"
             + (", shortened to fit a chat window" if info["mode"] != "full" else "")
@@ -1899,7 +2008,7 @@ def window_handoff_text(window, conversation_id=None, reader="web"):
     return text, info
 
 
-def handoff_text(jsonl_path: Path, reader: str = "web"):
+def handoff_text(jsonl_path: Path, reader: str = "web", with_parent=False):
     """`(text, info)`: the session sized for a reader without the Agent CLI.
 
     `web`: the Markdown export when it fits the chat budget; otherwise the anchored transcript
@@ -1907,16 +2016,23 @@ def handoff_text(jsonl_path: Path, reader: str = "web"):
     `local`: the anchored download, compacted only when it exceeds the local budget.
     """
     if reader == "local":
-        _, text = anchored_download(jsonl_path)
+        _, text = anchored_download(jsonl_path, with_parent)
         return handoff.fit(text, HANDOFF_LOCAL_BUDGET)
-    markdown = markdown_transcript(jsonl_path)
+    markdown = markdown_transcript(jsonl_path, with_parent)
     if len(markdown) <= HANDOFF_WEB_BUDGET:
         return markdown, {"mode": "full", "budget": HANDOFF_WEB_BUDGET,
                           "chars": len(markdown), "full_chars": len(markdown)}
-    src, body = anchored_body(jsonl_path)
+    src, body = anchored_body(jsonl_path, with_parent)
     label = _SOURCE_LABELS.get(src, src)
     # This reader gets no digest header, so a branch's pointer to its parent goes here.
-    pointer = _codex_branch_sentence(jsonl_path) if src == "codex" else ""
+    aside = side_chat.describe(jsonl_path, src)
+    if aside:
+        pointer = side_chat.sentence(aside, with_parent)
+        if aside["verified"] and not with_parent:
+            pointer += "\n# " + side_chat.location(aside)
+            body = "\n\n".join(part for part in (side_chat.quoted_exchange(aside), body) if part)
+    else:
+        pointer = _codex_branch_sentence(jsonl_path) if src == "codex" else ""
     head_room = 300 + len(pointer)
     text, info = handoff.fit(body, HANDOFF_WEB_BUDGET - head_room, anchored=False)
     if info["mode"] == "full":
@@ -4602,6 +4718,10 @@ class Handler(BaseHTTPRequestHandler):
                 conv['note'] = note_state['note']
                 conv['older_notes'] = note_state['older_notes']
                 conv['fingerprint'] = fingerprint
+                if conv.get('source') == 'claude' and not is_summary:
+                    aside = side_chat.describe(jsonl, 'claude')
+                    if aside:
+                        conv['branch'] = side_chat.public(aside)
                 if is_summary:
                     summary = branch_summary(conv)
                     with _BRANCH_SUMMARY_LOCK:
@@ -4622,9 +4742,10 @@ class Handler(BaseHTTPRequestHandler):
             if not jsonl:
                 return self._send_bytes(404, "Session not found", "text/plain; charset=utf-8")
             try:
-                window, conversation_id = export_window(sid, qs)
-                text = (window_markdown(window, conversation_id) if window is not None
-                        else markdown_transcript(jsonl))
+                with_parent = wants_parent(jsonl, qs)
+                window, conversation_id = export_window(sid, qs, with_parent)
+                text = (window_markdown(window, conversation_id, with_parent=with_parent)
+                        if window is not None else markdown_transcript(jsonl, with_parent))
                 brief_param = (qs.get('brief') or ['0'])[0].lower()
                 headers = {}
                 if brief_param in ('1', 'true', 'yes'):
@@ -4644,6 +4765,8 @@ class Handler(BaseHTTPRequestHandler):
                     200, text, "text/plain; charset=utf-8",
                     extra_headers=headers,
                 )
+            except ExportRefused as e:
+                return self._send_bytes(400, str(e), "text/plain; charset=utf-8")
             except Exception as e:
                 return self._send_bytes(500, f"Error: {e}", "text/plain; charset=utf-8")
 
@@ -4659,9 +4782,10 @@ class Handler(BaseHTTPRequestHandler):
             if not jsonl:
                 return self._send_bytes(404, "Session not found", "text/plain; charset=utf-8")
             try:
-                window, conversation_id = export_window(sid, qs)
-                text = (window_anchored_download(window, conversation_id) if window is not None
-                        else anchored_download(jsonl)[1])
+                with_parent = wants_parent(jsonl, qs)
+                window, conversation_id = export_window(sid, qs, with_parent)
+                text = (window_anchored_download(window, conversation_id, with_parent=with_parent)
+                        if window is not None else anchored_download(jsonl, with_parent)[1])
                 text, masked = redact.mask(text)
                 fname = f"{sid}.anchored.txt"
                 return self._send_bytes(
@@ -4672,6 +4796,8 @@ class Handler(BaseHTTPRequestHandler):
                         "X-Redacted": str(masked),
                     },
                 )
+            except ExportRefused as e:
+                return self._send_bytes(400, str(e), "text/plain; charset=utf-8")
             except Exception as e:
                 return self._send_bytes(500, f"Error: {e}", "text/plain; charset=utf-8")
 
@@ -4689,23 +4815,13 @@ class Handler(BaseHTTPRequestHandler):
             if not jsonl:
                 return self._send_bytes(404, "Session not found", "text/plain; charset=utf-8")
             try:
-                window, conversation_id = export_window(sid, qs)
-                text, info = (window_handoff_text(window, conversation_id, reader) if window is not None
-                              else handoff_text(jsonl, reader))
-                text, masked = redact.mask(text)
-                headers = {
-                    "Cache-Control": "no-cache",
-                    "X-Handoff-Mode": info["mode"],
-                    "X-Handoff-Chars": str(len(text)),
-                    "X-Full-Chars": str(info["full_chars"]),
-                    "X-Handoff-Recent": str(info.get("recent") or ""),
-                    "X-Handoff-Turns": str(info.get("turns") or ""),
-                    "X-Redacted": str(masked),
-                    "X-Window-Parts": str(len(window.parts) if window is not None else 1),
-                }
+                text, info, masked, window = session_handoff(sid, jsonl, qs, reader)
+                headers = {"Cache-Control": "no-cache", **handoff_headers(text, info, masked, window)}
                 if reader == 'local':
                     headers["Content-Disposition"] = f'attachment; filename="{sid}.handoff.txt"'
                 return self._send_bytes(200, text, "text/plain; charset=utf-8", extra_headers=headers)
+            except ExportRefused as e:
+                return self._send_bytes(400, str(e), "text/plain; charset=utf-8")
             except Exception as e:
                 return self._send_bytes(500, f"Error: {e}", "text/plain; charset=utf-8")
 
@@ -4837,6 +4953,36 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, {"id": sid, **entry,
                                          "addressed_id": addressed,
                                          "conversation_members": members})
+
+        # The handoff for a tool on this Mac, saved here instead of through the browser's own
+        # download. The body picks the variant; the folder and the name are the server's.
+        m = re.match(r"^/api/sessions/([^/]+)/export$", path)
+        if m:
+            sid = urllib.parse.unquote(m.group(1))
+            try:
+                body = self._read_json()
+                if not isinstance(body, dict):
+                    raise ValueError("expected an object")
+            except Exception:
+                return self._send_json(400, {"error": "Invalid JSON"})
+            jsonl = _find_jsonl(sid)
+            if not jsonl:
+                return self._send_json(404, {"error": "Session not found"})
+            qs = {"scope": [str(body.get("scope") or "")],
+                  "with_parent": ["1" if body.get("with_parent") is True else "0"]}
+            try:
+                text, info, masked, window = session_handoff(sid, jsonl, qs, "local")
+                title, _ = redact.mask(str(body.get("title") or ""))
+                saved = save_export(text, export_file_name(
+                    title, sid,
+                    *(["whole-conversation"] if window is not None else []),
+                    *(["with-parent"] if qs["with_parent"] == ["1"] else [])))
+            except ExportRefused as e:
+                return self._send_json(400, {"error": str(e)})
+            except OSError as e:
+                return self._send_json(500, {"error": f"Could not save the file: {e}"})
+            return self._send_json(200, {"path": str(saved),
+                                         "headers": handoff_headers(text, info, masked, window)})
 
         if path == "/api/open-file":
             try:

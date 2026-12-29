@@ -183,6 +183,7 @@ resolved once, in `antigravity.py`, so no surface can show a branch the conversa
 | `GET /api/sessions/:id/anchored` | `scope=window\|record` | Plain-text transcript with `[L#]` original-line anchors (for agents to read / download); masked like every export. A whole window prints one header listing every file (`F1`…) and seam; a turn banner ends `· F<k>` and a row under another file's banner is written `[F<k>:L#]` |
 | `GET /api/sessions/:id/handoff` | `?for=web\|local`; `scope=window\|record` | The session sized for a reader without the Agent CLI (`sources/handoff.py`). `web`: the Markdown export when it fits `HANDOFF_WEB_BUDGET`, else the anchored transcript compacted and stripped of `[L#]`. `local`: the anchored download, compacted only past `HANDOFF_LOCAL_BUDGET`. Masked; headers `X-Handoff-Mode` (`full`/`compacted`/`truncated`), `X-Handoff-Chars`, `X-Full-Chars`, `X-Handoff-Recent`, `X-Redacted` |
 | `GET /api/recent-files` / `GET /api/find-files` | Files panel | recent-changed / `fd` name search |
+| `POST /api/sessions/:id/export` | `{scope?, with_parent?: bool, title?}` | Saves the `local` handoff to `exports/` beside the state file and answers `{path, headers}` (`headers` = the `/handoff` ones). The name is built by the server from the title, the id and the variant; exporting again replaces the file |
 | `POST /api/sessions/:id/star` | `{starred: bool}` | `{id, …entry, addressed_id, conversation_members}` |
 | `POST /api/sessions/:id/archive` | `{archived: bool, note?}` | `{id, …entry, addressed_id, conversation_members}` |
 | `POST /api/sessions/:id/note` | `{note: string}` | `{id, …entry, addressed_id, conversation_members}` |
@@ -190,6 +191,12 @@ resolved once, in `antigravity.py`, so no surface can show a branch the conversa
 | `POST /api/sessions/:id/human` | `{human_confirmed: bool}` | `{id, …entry, addressed_id, conversation_members}`; false clears the correction |
 
 A POST body missing `starred` / `archived` defaults to `True`.
+
+`/transcript`, `/anchored` and `/handoff` export a **side chat** (Claude or Codex) as its own part
+plus a pointer to its parent and the parent's last exchange; `with_parent=1` includes the parent's
+part and is a 400 for any other session. `/conversation` reports a side chat as `branch`
+(`kind: side_chat`; for Claude also `verified`, `reason`, `first_line`, `parent_files`) and still
+returns every turn.
 
 Every `:id` above accepts a **record id** or a **conversation id**. A record id always
 resolves to exactly that record; a conversation id resolves to the conversation's current
@@ -352,6 +359,7 @@ launcher gets its own `backups/` next to its temp state file rather than no back
 | `session_logbook_cli.py` | read-only Agent access: resolve, search, anchored handoff, incremental follow, status, and evidence expansion |
 | `scripts/search_bench.py` / `search_bench_queries.json` / `search_bench_browser.js` | the search performance benchmark: fixed queries; `compare` (baseline vs candidate on a copied state), `live` (the running service, after each deploy), the browser probe (typing to first card, reader find), `report` (the kept history in the main checkout's `_private/search-bench/`). See §9 |
 | `skills/session-logbook/` | the single Agent-facing Skill; thin routing layer over `session_logbook_cli.py` |
+| `sources/side_chat.py` `describe` / `own_records` / `sentence` / `quoted_exchange` | the one place that says what a side chat's export holds, for Claude and Codex: its own records, the pointer, the parent's last exchange. Finds a Claude side chat's branch point from the copied records' `sessionId` stamps and uuids, and answers `verified: false` with a reason instead of guessing (the export is then the whole file). `render_claude`, `extract_transcript` and `digest_header` ask it themselves, so a caller cannot forget; `with_parent` is the only way to the parent's part. See `docs/decisions/2026-12-28-side-chat-exports.md` |
 | `index.html` `<style>` | all CSS (custom props in `:root`) |
 | `index.html` `stripWorktree` / `projectKey` / `cardProjectLabel` | path normalization; `projectKey` gathers a folder's sibling checkouts into the Files dialog's tabs; `cardProjectLabel` is the project name a card shows (display only, tested by `tests/card_project_label_test.js`) |
 | `index.html` `computeScope` | frontend scope override |

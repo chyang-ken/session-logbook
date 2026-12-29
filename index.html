@@ -124,6 +124,8 @@
     line-height: 1.55;
     -webkit-font-smoothing: antialiased;
   }
+  /* Form controls do not inherit the page font by themselves; without this they fall back to Arial. */
+  button, input, select, textarea { font-family: inherit; }
 
   ::selection { background: var(--focus-ring); }
 
@@ -1618,8 +1620,14 @@
   }
   .conv-notices {
     display: flex; flex-direction: column; gap: 4px;
+    /* The one size for every notice line. A line that brought no style of its own used to
+       inherit the 14px body size and the browser's blue links. */
+    font-size: 12px; line-height: 1.6; color: var(--text-2);
   }
   .conv-notices:empty { display: none; }
+  .conv-notices a { color: var(--text-2); text-decoration: underline; }
+  .conv-notices a:hover { color: var(--accent); }
+  .conv-notices > .conv-rewind, .conv-notices > .conv-window-line, .conv-notices > .conv-abandoned { margin-top: 0; }
   .conv-details-wrap { position: relative; display: inline-flex; }
   .conv-details-trigger[aria-expanded="true"] { color: var(--accent); }
   .conv-details-popover {
@@ -1693,9 +1701,9 @@
   .conv-nav-btn {
     background: var(--bg-card); border: 1px solid var(--border);
     border-radius: 4px; padding: 2px 8px;
-    font-family: inherit; font-size: 12px; color: var(--text-2);
+    font-family: inherit; font-size: 11px; color: var(--text-2);
     cursor: pointer; transition: all 0.12s;
-    line-height: 1.2;
+    line-height: 1.2; min-height: 22px;
   }
   .conv-nav-btn:hover:not(:disabled) {
     color: var(--text-1); border-color: var(--text-3);
@@ -1712,10 +1720,9 @@
   .conv-nav-sep { color: var(--text-4); }
   .conv-nav-goto-label {
     color: var(--text-3); margin-left: 4px;
-    text-transform: uppercase; letter-spacing: 0.06em; font-size: 10px;
   }
   .conv-nav-goto {
-    width: 56px; padding: 2px 8px;
+    width: 56px; height: 22px; padding: 2px 8px;
     border: 1px solid var(--border); border-radius: 4px;
     font-family: var(--font-mono); font-size: 11px;
     background: var(--bg-card); color: var(--text-1);
@@ -1728,7 +1735,7 @@
     box-shadow: 0 0 0 2px var(--focus-ring);
   }
   .conv-hint {
-    font-size: 10px; color: var(--text-4);
+    font-size: 11px; color: var(--text-4);
     letter-spacing: 0.04em;
     padding-left: 4px;
   }
@@ -2649,6 +2656,13 @@
     .col-left { flex-basis: auto; }
     .col-divider { display: none; }
     .page-head { padding: 10px 16px; }
+    /* A narrow or zoomed-in reader: the title keeps the first row, the actions take a second.
+       Menus open from the row's left edge, so none runs off the side of the window. */
+    .conv-head-top { flex-wrap: wrap; row-gap: 2px; }
+    .conv-info { flex: 1 1 0; }
+    .conv-head-top > .conv-actions { order: 1; flex: 1 0 100%; flex-wrap: wrap; position: relative; margin-left: -12px; }
+    .conv-export-wrap, .conv-details-wrap { position: static; }
+    .conv-export-menu, .conv-details-popover { left: 12px; right: auto; max-width: calc(100% - 12px); }
   }
   @media (max-width: 680px) {
     .head-left { flex-wrap: wrap; }
@@ -5741,6 +5755,11 @@ function renderConv(data, meta) {
   //   · For a web or phone AI  = /handoff?for=web: Markdown when it fits a chat, else compacted
   //   · For a tool on this Mac = /handoff?for=local: anchored file, compacted only when very long
   //   · Copy full text         = /transcript: the whole Markdown export, for people to read
+  //     (POST /export saves it on this Mac and the page copies the path; no browser download)
+  // A side chat exports its own part. Offer its parent's part only where there is one to add:
+  // when its start could not be verified, every export already holds the whole file.
+  const sideChat = data.branch?.kind === 'side_chat' ? data.branch : null;
+  const sideChatParentHere = sideChat && sideChat.verified !== false && !(data.parent_history?.issues || []).length;
   const exportMenuHtml = data.include_rewound ? '' : `<div class="conv-export-wrap">
       <button class="btn conv-export-trigger" id="conv-export-trigger" aria-haspopup="true" aria-expanded="false" data-tooltip="Export this conversation">${ICONS.download}export<span class="conv-export-caret">${ICONS.chevronDown}</span></button>
       <div class="conv-export-menu" id="conv-export-menu" role="menu" hidden>
@@ -5748,17 +5767,20 @@ function renderConv(data, meta) {
           <label><input type="radio" name="conv-export-scope" value="window" checked> Whole conversation (${data.window.parts} files)</label>
           <label><input type="radio" name="conv-export-scope" value="record"> This file only</label>
         </div>` : ''}
+        ${sideChatParentHere ? `<div class="export-scope">
+          <label title="By default an export holds the side chat only, with a pointer to the session it came from and that session's last exchange"><input type="checkbox" id="conv-export-parent"> Include the parent session</label>
+        </div>` : ''}
         <button class="conv-export-item" id="conv-export-web" role="menuitem">
           <span class="conv-export-item-title">${ICONS.externalLink}For a web or phone AI</span>
-          <span class="conv-export-item-desc">Copies the session; long ones are shortened to fit a chat</span>
+          <span class="conv-export-item-desc">Copies the text; a long session is shortened to fit a chat</span>
         </button>
         <button class="conv-export-item" id="conv-export-local" role="menuitem">
-          <span class="conv-export-item-title">${ICONS.download}For a tool on this Mac</span>
-          <span class="conv-export-item-desc">Downloads a file that points back to this session's log</span>
+          <span class="conv-export-item-title">${ICONS.link}For a tool on this Mac</span>
+          <span class="conv-export-item-desc">Saves a file here and copies its path, ready to paste</span>
         </button>
         <button class="conv-export-item" id="conv-export-copy" role="menuitem">
           <span class="conv-export-item-title">${ICONS.copy}Copy full text</span>
-          <span class="conv-export-item-desc">Whole conversation to clipboard, for people to read</span>
+          <span class="conv-export-item-desc">Copies every message, for people to read</span>
         </button>
       </div>
     </div>`;
@@ -5861,7 +5883,7 @@ function renderConv(data, meta) {
   const codexFork = data.forked_from;
   // A Codex side chat is the same kind of branch; only the wording names it. When the parent
   // is not on this machine its turns cannot be shown, which is not a gap in this session.
-  const codexSideChat = data.branch?.kind === 'side_chat';
+  const codexSideChat = !!sideChat;
   const codexParentMissing = (data.parent_history?.issues || []).length > 0;
   const codexForkHtml = codexFork?.session_id ? `<div class="conv-rewind-record">${codexSideChat ? 'Side chat opened from' : 'Forked from'} <a href="/?session=${encodeURIComponent(codexFork.session_id)}" target="_blank" rel="noopener">${escapeHtml(codexFork.session_id)}</a>${Number.isInteger(codexFork.ordinal_exclusive) ? ` at record ${codexFork.ordinal_exclusive}` : ''}. Earlier turns belong to that session${codexParentMissing ? ', which is not on this Mac, so they cannot be shown here' : ''}.</div>` : '';
   // A Codex sub-agent is a session Codex started for another session, not a branch of it:
@@ -5878,7 +5900,11 @@ function renderConv(data, meta) {
       ? `<div class="conv-rewind-record"><span class="${cls}">${escapeHtml(label)}</span> · ${escapeHtml(r.id)} (reading this one)</div>`
       : `<div class="conv-rewind-record"><span class="${cls}">${escapeHtml(label)}</span> · <a href="/?session=${encodeURIComponent(r.id)}" target="_blank" rel="noopener">${escapeHtml(r.id)}</a></div>`;
   }).join('') : '';
-  const forkHtml = forkedFrom
+  const claudeSideChat = data.source === 'claude' ? sideChat : null;
+  const sideChatParent = claudeSideChat && (claudeSideChat.session_id || claudeSideChat.conversation_id);
+  const forkHtml = sideChatParent
+    ? `<div class="conv-rewind-record">Side chat opened from <a href="/?session=${encodeURIComponent(sideChatParent)}" target="_blank" rel="noopener" title="${escapeHtml(sideChatParent)}">${escapeHtml(claudeSideChat.title || sideChatParent)}</a>. ${claudeSideChat.verified ? 'Earlier turns belong to that session.' : 'Where it starts could not be determined, so exports hold the whole file.'}</div>`
+    : forkedFrom
     ? `<div class="conv-rewind-record">Forked from <a href="/?session=${encodeURIComponent(forkedFrom)}" target="_blank" rel="noopener">${escapeHtml(forkedFrom)}</a>. It stays a separate conversation.</div>`
     : '';
   // Rows an in-file rewind abandoned are excluded from the turns by the backend. Say how many,
@@ -6112,23 +6138,9 @@ function renderConv(data, meta) {
   function exportScope() {
     return head.querySelector('input[name="conv-export-scope"]:checked')?.value || '';
   }
-  function exportFileName(kind) {
+  function exportTitle() {
     const item = currentItemFor(data.id) || meta || {};
-    const title = (item.display_title || data.display_title || item.custom_title || data.custom_title || '')
-      .replace(/[\\/:*?"<>|\u0000-\u001f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
-    const when = (item.activity_at_iso || item.mtime_iso || new Date().toISOString()).slice(0, 10);
-    const whole = exportScope() === 'window' ? ` all ${data.window.parts} files` : '';
-    return `${title || 'session'} ${when} ${String(data.id).slice(0, 8)}${whole}.${kind}.txt`;
-  }
-  function saveAsFile(text, name) {
-    const objUrl = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
-    const a = document.createElement('a');
-    a.href = objUrl;
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objUrl);
+    return item.display_title || data.display_title || item.custom_title || data.custom_title || '';
   }
   function kb(n) { return (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB'; }
   function maskedNote(res) {
@@ -6144,25 +6156,26 @@ function renderConv(data, meta) {
     try {
       const scope = exportScope();
       const target = scope === 'window' ? (data.conversation_id || data.id) : data.id;
-      const query = scope ? `${opts.path.includes('?') ? '&' : '?'}scope=${scope}` : '';
-      const res = await fetch(`/api/sessions/${encodeURIComponent(target)}/${opts.path}${query}`);
-      if (!res.ok) throw new Error(`server answered ${res.status}: ${(await res.text()).slice(0, 120)}`);
-      const text = await res.text();
-      const what = opts.describe(res, text);
-      if (opts.download) {
-        saveAsFile(text, exportFileName(opts.download));
-        toast(`Downloaded ${what}${maskedNote(res)}`, { duration: 4000 });
+      const withParent = !!head.querySelector('#conv-export-parent')?.checked;
+      const base = `/api/sessions/${encodeURIComponent(target)}/`;
+      const fail = async (res) => { throw new Error(`server answered ${res.status}: ${(await res.text()).slice(0, 120)}`); };
+      if (opts.save) {
+        const res = await fetch(`${base}export`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope, with_parent: withParent, title: exportTitle() }),
+        });
+        if (!res.ok) await fail(res);
+        const saved = await res.json();
+        const facts = { headers: new Headers(saved.headers) };
+        await copyExport(saved.path, `Saved ${opts.describe(facts)}${maskedNote(facts)}. Its path is copied`,
+                         'Saved, but the clipboard was blocked');
         return;
       }
-      try {
-        await navigator.clipboard.writeText(text);
-        toast(`Copied ${what}${maskedNote(res)}`, { duration: 4000 });
-      } catch (clipErr) {
-        // The browser refuses the clipboard when the page lost focus during the wait;
-        // save the same text instead of losing it.
-        saveAsFile(text, exportFileName(opts.fallbackKind));
-        toast(`Clipboard was blocked (${clipErr.name || 'error'}), so it was saved as a file instead: ${what}`, { duration: 6000 });
-      }
+      const params = [scope && `scope=${scope}`, withParent && 'with_parent=1'].filter(Boolean).join('&');
+      const res = await fetch(base + opts.path + (params ? (opts.path.includes('?') ? '&' : '?') + params : ''));
+      if (!res.ok) await fail(res);
+      const text = await res.text();
+      await copyExport(text, `Copied ${opts.describe(res)}${maskedNote(res)}`, 'Clipboard was blocked');
     } catch (err) {
       toast(`Export failed: ${err.message}`, { duration: 6000 });
     } finally {
@@ -6170,29 +6183,40 @@ function renderConv(data, meta) {
       btn.innerHTML = orig;
     }
   }
-  function describeHandoff(res, text) {
+  // The browser refuses the clipboard when the page lost focus during the wait. The text is
+  // kept, and a click on the message copies it: that click gives the page its focus back.
+  async function copyExport(text, done, blocked) {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(done, { duration: 4000 });
+    } catch {
+      toast(blocked, { duration: 30000, action: { label: 'Copy now', fn: () => copyExport(text, done, blocked) } });
+    }
+  }
+  function describeHandoff(res) {
+    const chars = parseInt(res.headers.get('X-Handoff-Chars') || '0', 10);
     const full = parseInt(res.headers.get('X-Full-Chars') || '0', 10);
     if (res.headers.get('X-Handoff-Mode') === 'compacted') {
       const recent = res.headers.get('X-Handoff-Recent');
-      return `a shortened version (${kb(text.length)} of ${kb(full)}; ${recent} kept word for word, earlier turns condensed)`;
+      return `a shortened version (${kb(chars)} of ${kb(full)}; ${recent} kept word for word, earlier turns condensed)`;
     }
     const parts = parseInt(res.headers.get('X-Window-Parts') || '1', 10);
-    return parts > 1 ? `all ${parts} files of the conversation (${kb(text.length)})` : `the whole session (${kb(text.length)})`;
+    if (parts > 1) return `all ${parts} files of the conversation (${kb(chars)})`;
+    return `the ${sideChatParentHere && !head.querySelector('#conv-export-parent')?.checked ? 'side chat' : 'whole session'} (${kb(chars)})`;
   }
   head.querySelector('#conv-export-web')?.addEventListener('click', () => {
     closeExportMenu();
     runExport({ icon: ICONS.externalLink, loadingText: 'preparing…', path: 'handoff?for=web',
-                describe: describeHandoff, fallbackKind: 'for-ai' });
+                describe: describeHandoff });
   });
   head.querySelector('#conv-export-local')?.addEventListener('click', () => {
     closeExportMenu();
-    runExport({ icon: ICONS.download, loadingText: 'preparing…', path: 'handoff?for=local',
-                describe: describeHandoff, download: 'for-tool' });
+    runExport({ icon: ICONS.link, loadingText: 'preparing…', save: true, describe: describeHandoff });
   });
   head.querySelector('#conv-export-copy')?.addEventListener('click', () => {
     closeExportMenu();
     runExport({ icon: ICONS.copy, loadingText: 'copying…', path: 'transcript',
-                describe: (res, text) => `the full text${exportScope() === 'window' ? ` of all ${data.window.parts} files` : ''} (${kb(text.length)})`, fallbackKind: 'full-text' });
+                describe: () => `the full text${exportScope() === 'window' ? ` of all ${data.window.parts} files` : ''}` });
   });
 
   // Consecutive tool turns merge into one group (convTurnsHtml). In a window, the stream holds

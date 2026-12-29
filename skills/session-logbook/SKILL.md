@@ -219,6 +219,14 @@ person asked in the branch. A side chat's opening message from Codex is a
 make the branch incomplete; it is listed as `# PARENT HISTORY NOT FOUND HERE`. When the
 question depends on what happened before the branch, read the parent Session itself.
 
+A Claude side chat reads the same way, although its file opens with a copy of the parent: the
+header names the parent and the line it left at, and `[L#]` still counts that file's lines. For
+either client, a side chat's `context` starts with the parent's last exchange, quoted with `> `
+between two `---` lines: it is the parent's, for context only. `context <id> --with-parent`
+includes the whole earlier part. If the header says the starting point "could not be
+determined", the transcript holds the whole file and its earlier turns belong to the parent.
+An ordinary Claude fork still renders its whole file.
+
 ## Claude records that are not speech
 
 A Claude transcript contains records no person said, and Logbook never presents them as

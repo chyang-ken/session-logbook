@@ -17,7 +17,7 @@ DESKTOP_ROOT = Path.home() / 'Library/Application Support/Claude/claude-code-ses
 # parse all of it twice. Parsed files are kept per root and reused while their stat
 # signature holds; only these keys are retained.
 DESCRIPTOR_KEYS = ('sessionId', 'cliSessionId', 'cwd', 'rewindEdges', 'priorCliSessionIds',
-                   'spawnedFrom', 'forkedFromSessionId')
+                   'spawnedFrom', 'forkedFromSessionId', 'title')
 # A file modified this recently is read again on every call, and its content rather than its
 # stat signature identifies it: two writes inside one filesystem timestamp tick can leave the
 # size and the modification time unchanged (the "racily clean" case git guards against).
@@ -279,6 +279,41 @@ def metadata_for_session(session_id, items, descriptor_root=None):
             return {'desktop_session_id': desktop, 'rewind_current_session_id': current}
     return {}
     return {}
+
+
+def side_chat_link(session_id, descriptor_root=None):
+    """The parent a Desktop side chat was opened from, or None for any other session.
+
+    The app marks a side chat with ``spawnedFrom.btw``; a title is never evidence, because a
+    person can rename it. Answers ``{'records', 'parent_conversation_id', 'parent_records',
+    'parent_title'}``, each record list oldest first. A record two conversations claim, or
+    descriptors that disagree, answer None.
+    """
+    def records(descriptor):
+        priors = descriptor.get('priorCliSessionIds')
+        return _ordered_members([v for v in priors if _identity(v)] if isinstance(priors, list) else [],
+                                descriptor.get('cliSessionId'))
+
+    descriptors = [d for d in _descriptors(DESKTOP_ROOT if descriptor_root is None else descriptor_root)
+                   if _identity(d.get('sessionId')) and _identity(d.get('cliSessionId'))]
+    links = []
+    for descriptor in descriptors:
+        if session_id not in records(descriptor):
+            continue
+        spawn = descriptor.get('spawnedFrom')
+        if not isinstance(spawn, dict) or spawn.get('btw') is not True or not _identity(spawn.get('sessionId')):
+            return None
+        links.append((descriptor['sessionId'], records(descriptor), spawn['sessionId']))
+    if not links or any(link != links[0] for link in links[1:]):
+        return None
+    _, own, parent = links[0]
+    parents = [d for d in descriptors if d['sessionId'] == parent]
+    members, title = [], None
+    for descriptor in parents:
+        members += [r for r in records(descriptor) if r not in members]
+        title = descriptor.get('title') if isinstance(descriptor.get('title'), str) else title
+    return {'records': own, 'parent_conversation_id': parent, 'parent_records': members,
+            'parent_title': title}
 
 
 def _ordered_members(priors, current):

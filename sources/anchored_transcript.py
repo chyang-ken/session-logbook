@@ -136,7 +136,7 @@ def parse_turn_ref(value):
 
 # ───────────────────────── Self-describing header (download artifact only) ─────────────────────────
 
-def digest_header(jsonl_path, source="claude", source_files=None, scope=None) -> str:
+def digest_header(jsonl_path, source="claude", source_files=None, scope=None, with_parent=False) -> str:
     """Add a self-describing header to the download artifact: so a cold recipient with no context on
     this repo (another agent) can understand it from this .txt alone —— how to read the anchors,
     where the original file is, and where to recover the truncated detail.
@@ -169,13 +169,13 @@ def digest_header(jsonl_path, source="claude", source_files=None, scope=None) ->
         "# └──────────────────────────────────────────────────────────────────",
     ]
     if source == 'codex':
-        from sources import codex, codex_history
+        from sources import codex, codex_history, side_chat
         # `scope` is export_scope()'s answer when the caller already has it; a branch (fork
         # or side chat) lists only its own files here and points at the parent below.
         if scope is None and source_files is None:
             scope = codex_history.export_scope(jsonl_path, codex_history.load(jsonl_path))
         if source_files is None:
-            source_files = codex_history.references(jsonl_path, scope)
+            source_files = codex_history.references(jsonl_path, None if with_parent else scope)
         files = source_files
         branch = (scope or {}).get('branch')
         lines = [line.replace('SOURCE (full, authoritative)', 'ENTRY SOURCE (one physical segment)')
@@ -197,8 +197,9 @@ def digest_header(jsonl_path, source="claude", source_files=None, scope=None) ->
             lines += ['# FORKED FROM SESSION: ' + branch['session_id'] +
                       (' at ordinal ' + str(at) if at is not None else ' (fork point not recorded)') +
                       (' (Codex side chat)' if branch['kind'] == 'side_chat' else ''),
-                      '# ' + codex_history.branch_sentence(branch)]
-            lines += [f"# PARENT HISTORY NOT INCLUDED: {f['path']} L{f['first_line']}-L{f['last_line']}"
+                      '# ' + (side_chat.sentence(side_chat.codex_info(scope), True) if with_parent
+                              else codex_history.branch_sentence(branch))]
+            lines += [] if with_parent else [f"# PARENT HISTORY NOT INCLUDED: {f['path']} L{f['first_line']}-L{f['last_line']}"
                       f" (session {f['session_id']})" for f in parent['files']]
             lines += ['# PARENT HISTORY NOT FOUND HERE: ' + json.dumps(issue, sort_keys=True)
                       for issue in parent['issues']]
@@ -226,8 +227,23 @@ def digest_header(jsonl_path, source="claude", source_files=None, scope=None) ->
                   '(truncated_fields);',
                   '# [L#] gives the full stored record, which can still be shorter than what ran.']
     if source == 'claude' and Path(jsonl_path).is_file():
-        from sources import claude_history
+        from sources import claude_history, side_chat
         info = claude_history.describe(jsonl_path)
+        aside = side_chat.describe(jsonl_path, 'claude')
+        if aside:
+            lines += [f"# FORKED FROM SESSION: {aside['session_id'] or aside['conversation_id']}"
+                      + (f" after L{aside['files'][0]['last_line']} of its log" if aside['files'] else '')
+                      + ' (Claude side chat)', '# ' + side_chat.sentence(aside, with_parent)]
+        if aside and aside['verified'] and not with_parent:
+            lines += [f"# PARENT HISTORY NOT INCLUDED: {f['path']} L{f['first_line']}-L{f['last_line']}"
+                      f" (session {f['session_id']})" for f in aside['files']] or ['# ' + side_chat.location(aside)]
+            lines += [f"# The SOURCE file repeats that part at L1-L{aside['cut']}; "
+                      f"this transcript starts after it."]
+            info['source_files'] = side_chat.own_overlap(jsonl_path, aside, info['source_files'])
+            info['compactions'] = [c for c in info['compactions'] if c['line'] > aside['cut']]
+            # The copied part keeps the parent's id, so two ids here are expected, not a problem.
+            info['history_issues'] = [issue for issue in info['history_issues']
+                                      if issue['reason'] != 'ambiguous_or_missing_session_id']
         lines += ['# HISTORY: selected file only; copied records appear once.']
         lines += ['# ' + info['history_note']]
         lines += ['# HISTORY_ISSUE: ' + json.dumps(issue, sort_keys=True) for issue in info['history_issues']]
@@ -382,8 +398,16 @@ def render_antigravity(path) -> str:
     return "\n".join(o_lines)
 
 
-def render_claude(path, records=None, *, first=0) -> str:
-    """Present the shared Claude model with stable source-line and human-turn anchors."""
+def render_claude(path, records=None, *, first=0, with_parent=False) -> str:
+    """Present the shared Claude model with stable source-line and human-turn anchors.
+
+    A side chat renders its own records only; `with_parent` keeps the parent's part.
+    """
+    if records is None and not with_parent:
+        from sources import side_chat
+        aside = side_chat.describe(path, 'claude')
+        if aside and aside['verified']:
+            records = side_chat.own_records(path, aside, first)
     model = claude_messages.read(path, first=first, records=records)
     o_lines, suppressed = [], set()
     errors = claude_events.ApiErrorRun()
@@ -559,7 +583,7 @@ def _clean_output(out):
     return "\n".join(lines).strip()
 
 
-def render_codex(path, records=None) -> str:
+def render_codex(path, records=None, with_parent=False) -> str:
     """Codex rollout jsonl → anchored-transcript string in the same format as Claude.
 
     Codex differences: reasoning is encrypted and unreadable; AGENTS.md/env/permissions are injected
@@ -570,8 +594,10 @@ def render_codex(path, records=None) -> str:
     o_lines = []
     from sources import codex, codex_history
     # A branch (fork or side chat) exports its own records only; the header points at the parent.
-    history = (codex_history.export_scope(path, codex_history.load(path))
-               if records is None else None)
+    # `with_parent` renders the whole effective history, every parent record labelled INHERITED.
+    history = codex_history.load(path) if records is None else None
+    if history is not None and not with_parent:
+        history = codex_history.export_scope(path, history)
     rows = history['records'] if history is not None else records
     side_parent = None
     multi = len({r['path'] for r in rows}) > 1

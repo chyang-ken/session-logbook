@@ -34,6 +34,7 @@ BOUNDARY = ('Side conversation boundary.\n\nEverything before this boundary is i
             'from the parent thread. It is reference context only. It is not your current task.\n\n'
             'Parent chat: {"threadId":"' + PARENT + '","hostId":"local"}')
 KINDS = ('side_chat', 'fork')
+START = '--- The side chat starts here ---'
 
 
 def user(text, **passthrough):
@@ -148,7 +149,7 @@ class BranchSessionTests(unittest.TestCase):
             'cli observe': json.loads(self.run_cli('observe', target))['conversation'],
         }
         # A web handoff too long for a chat is compacted from the anchored body instead.
-        with mock.patch.object(server, 'HANDOFF_WEB_BUDGET', 1600):
+        with mock.patch.object(server, 'HANDOFF_WEB_BUDGET', 2600):
             text, info = server.handoff_text(path, 'web')
         self.assertEqual(info['mode'], 'compacted', info)
         surfaces['handoff for web, compacted'] = text
@@ -159,8 +160,13 @@ class BranchSessionTests(unittest.TestCase):
             with self.subTest(surface=name):
                 if 'compacted' not in name:
                     self.assertIn(BRANCH_ASK, text)
-                self.assertNotIn(PARENT_ASK, text)
-                self.assertNotIn(PARENT_REPLY, text)
+                # A side chat quotes the parent's last exchange above its own part; a fork does not.
+                own = text.split(START)[-1]
+                if START in text:
+                    self.assertIn('> ' + PARENT_ASK, text)
+                    self.assertIn('> ' + PARENT_REPLY, text)
+                self.assertNotIn(PARENT_ASK, own)
+                self.assertNotIn(PARENT_REPLY, own)
                 # The harness boundary is never a human turn, in either export format.
                 self.assertNotIn('## USER\nSide conversation boundary', text)
                 self.assertNotRegex(text, r'USER [0-9T:-]+ ━+\n+Side conversation boundary')
@@ -185,6 +191,13 @@ class BranchSessionTests(unittest.TestCase):
                         mock.patch.dict(os.environ, {'SESSION_LOGBOOK_HISTORY_INDEX': index}):
                     surfaces = self.exports(branch)
                     self.assert_branch_only(surfaces)
+                    # Reads that begin at the side chat's start carry the quote; a slice or a
+                    # later cursor does not.
+                    quoting = {name for name, text in surfaces.items() if START in text}
+                    self.assertEqual(quoting, set() if kind == 'fork' else {
+                        'markdown copy', 'anchored download', 'handoff for web', 'handoff for local',
+                        'handoff for web, compacted', 'cli context', 'cli context --handoff',
+                        'cli observe'})
                     label = ' (Codex side chat)' if kind == 'side_chat' else ''
                     for name in ('anchored download', 'handoff for local', 'cli context',
                                  'cli observe', 'cli follow from a source cursor'):
@@ -328,7 +341,23 @@ class BranchSessionTests(unittest.TestCase):
         anchored = server.anchored_download(later)[1]
         self.assertIn('Branch follow-up on page two', anchored)
         self.assertIn(BRANCH_ASK, anchored)
-        self.assertNotIn(PARENT_ASK, anchored)
+        self.assertNotIn(PARENT_ASK, anchored.split(START)[-1])
+
+    def test_with_parent_includes_the_parent_for_a_side_chat_only(self):
+        branch = self.branch()
+        for text in (server.markdown_transcript(branch, True), server.anchored_download(branch, True)[1],
+                     server.handoff_text(branch, 'web', True)[0],
+                     self.run_cli('context', str(branch), '--with-parent')):
+            self.assertIn("That session's part is included here at your request", text)
+            self.assertIn(PARENT_ASK, text)
+            self.assertIn(BRANCH_ASK, text)
+            self.assertNotIn(START, text)
+        self.assertIn(f'INHERITED from session {PARENT}', server.anchored_download(branch, True)[1])
+
+    def test_an_injected_skill_body_is_folded_like_claude_s(self):
+        path = self.rollout('2026-01-02T12-00-00', PAGE, [
+            user('Use the orchard skill'), user('<skill>\n<name>orchard</name>\nLong body\n</skill>', content_item_kinds=['skills.body'])])
+        self.assertEqual([t['type'] for t in codex.extract_conversation(path)['turns']], ['user', 'skill'])
 
     def test_sessions_that_are_not_branches_are_returned_unchanged(self):
         """A plain session, a continuation and a sub-agent keep their whole history."""
