@@ -72,6 +72,12 @@ The dashboard does not need to be running. The read-only Agent CLI accepts a kno
 ID, an exact JSONL path, or a search query:
 
 ```bash
+# Take over work using the last usable Claude or Codex compaction
+python3 session_logbook_cli.py context '<session-id-or-path>' --handoff
+
+# Expand just the item cited on a large compaction line
+python3 session_logbook_cli.py evidence '<source-path>' --line 427 --item payload.replacement_history.3
+
 # Compact context with [L#] anchors back to the original JSONL
 python3 session_logbook_cli.py context '<session-id-or-path>'
 
@@ -84,6 +90,11 @@ python3 session_logbook_cli.py follow '<session-id-or-path>' --cursor-line 427
 # Search only real user messages across recent Session history
 python3 session_logbook_cli.py search 'payment retry' --role user --since 30d
 ```
+
+The Agent handoff favors the original request, recent work and client-retained evidence.
+It uses no model. It cannot read encrypted Codex summaries. See the
+[selection rules and limits](docs/decisions/2027-01-01-native-agent-handoff.md).
+Use plain `context` for chronological history.
 
 Claude Desktop can copy history into another Session ID. Related source files are
 shown as evidence links; the selected file stays the transcript, and shared history

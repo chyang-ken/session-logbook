@@ -22,7 +22,7 @@ from unittest.mock import patch
 import tests
 import server
 import session_logbook_cli as cli
-from sources import (antigravity, claude_desktop, claude_history, codex, devin, handoff, kimi,
+from sources import (agent_handoff, antigravity, claude_desktop, claude_history, codex, devin, handoff, kimi,
                      pi, redact)
 
 SID = "aaaaaaaa-1111-4222-8333-444444444444"
@@ -159,6 +159,45 @@ class FitTests(unittest.TestCase):
     def test_a_budget_too_small_to_mean_anything_is_an_error(self):
         with self.assertRaises(ValueError):
             handoff.fit("x", 10)
+
+
+class NativeFitTests(unittest.TestCase):
+    def render(self, rows, budget):
+        items = [agent_handoff.Item("one", n, kind, body) for n, (kind, body) in enumerate(rows, 1)]
+        return agent_handoff.render((items, "source"), budget, [], ["one"])
+
+    def test_large_early_pastes_and_recent_tool_loops_cannot_displace_the_task(self):
+        rows = [('user', 'original request'), ('boundary', 'cut'), ('summary', 'native summary'),
+                ('assistant', 'option 1 or option 2'), ('user', 'the second')]
+        rows += [('result', f'payload {n} ' + 'x' * 300) for n in range(600)]
+        rows += [('error', 'failure reason'), ('result', 'fresh evidence')]
+        for budget in (1000, 3000, 20_000):
+            out = self.render(rows, budget)
+            self.assertLessEqual(len(out), budget)
+            for phrase in ('original request', 'native summary', 'option 1 or option 2',
+                           'the second', 'failure reason', 'fresh evidence', 'omitted to fit'):
+                self.assertIn(phrase, out)
+            if budget >= 3000:
+                self.assertIn("# HANDOFF_GAP:", out)
+
+    def test_only_exact_tool_repeats_are_folded_and_evidence_stays_addressable(self):
+        rows = [('user', 'go'), ('result', 'alpha'), ('error', 'alpha'),
+                ('user', 'go'), ('result', 'beta'), ('result', 'alpha'), ('result', FAKE_KEY)]
+        out = self.render(rows, 5000)
+        self.assertEqual(out.count('USER: go'), 2)
+        self.assertIn('[L2] RESULT: same output as [L6]', out)
+        self.assertIn('[L6] RESULT: alpha', out)
+        self.assertIn('[L3] ERROR: alpha', out)
+        self.assertIn('[L5] RESULT: beta', out)
+        self.assertNotIn(FAKE_KEY, out)
+        self.assertIn(redact.MASK, out)
+
+    def test_repeated_pastes_keep_both_edits_and_the_source_reference(self):
+        common = ''.join(f'long repeated line number {n}\n' for n in range(180))
+        out = self.render([('user', 'start\n' + common + 'old edit'),
+                           ('user', 'next\n' + common + 'new edit')], 3000)
+        for token in ('[L1] USER: start', 'old edit', 'repeated in [L2]', 'new edit', '[cut;'):
+            self.assertIn(token, out)
 
 
 class RedactTests(unittest.TestCase):
@@ -321,6 +360,81 @@ class SurfaceTests(unittest.TestCase):
         self.assertIn("# SESSION_ID: " + SID, small)   # the CLI header survives intact
         # Local readers keep anchors, and the CLI never masks: it reads what the file says.
         self.assertRegex(small, r"\[L\d+\] ASSISTANT: answer number 39")
+
+    def test_native_claude_handoff_preserves_only_the_verified_chain_and_last_summary(self):
+        def row(kind, uid, content, **kw):
+            return dict(claude_rows(1)[0], type=kind, uuid=uid, message={"content": content}, **kw)
+
+        saved = {"headUuid": "h", "tailUuid": "t", "anchorUuid": "summary"}
+        boundary = row("system", "b", "", subtype="compact_boundary",
+                       compactMetadata={"preservedSegment": saved})
+        rows = [row("user", "u", "original task"),
+                row("system", "old", "", subtype="compact_boundary"),
+                row("user", "s", "superseded", isCompactSummary=True),
+                row("assistant", "h", [{"type": "tool_use", "name": "Read",
+                                         "id": "read", "input": {"file_path": "target"}}]),
+                row("user", "other", [{"type": "tool_result", "content": "unrelated receipt"}]),
+                row("user", "t", [{"type": "tool_result", "content": "preserved receipt",
+                                   "tool_use_id": "read"}], parentUuid="h"),
+                boundary, row("user", "summary", "retained decision", isCompactSummary=True),
+                row("user", "meta", "client-only", isMeta=True),
+                row("user", "q", "what next?"),
+                row("user", "tool", [{"type": "tool_result", "is_error": True, "content": "failed check"}])]
+        self.write(rows)
+        code, out = self.run_cli("context", self.path, "--handoff")
+        self.assertEqual(code, 0, out)
+        for phrase in ("[L1] USER: original task", "[L8] SUMMARY: retained decision",
+                       "[L4] [read] CALL: Read: target", "[L6] [read] RESULT: preserved receipt",
+                       "[L10] USER: what next?", "[L11] ERROR: failed check", "# NEXT_CURSOR: L11"):
+            self.assertIn(phrase, out)
+        self.assertLess(out.index("retained decision"), out.index("preserved receipt"))
+        for phrase in ("superseded", "unrelated receipt", "client-only"):
+            self.assertNotIn(phrase, out)
+        # Neither the normal transcript nor explicit slices switch to the native selection.
+        self.assertIn("superseded", self.run_cli("context", self.path)[1])
+        sliced = self.run_cli("context", self.path, "--handoff", "--last-turns", 1)[1]
+        self.assertNotIn("retained decision", sliced)
+        self.assertIn("what next?", sliced)
+        saved["tailUuid"] = "missing"
+        self.write(rows)
+        self.assertEqual(self.run_cli("context", self.path), self.run_cli("context", self.path, "--handoff"))
+
+    def test_claude_confirmation_and_out_of_order_results_keep_their_context(self):
+        def row(kind, content, **fields):
+            return dict(claude_rows(1)[0], type=kind, uuid=None, message={"content": content}, **fields)
+
+        calls = [{"type": "tool_use", "id": name, "name": "Read", "input": {"file_path": name}}
+                 for name in ("left", "right")]
+        paragraph = "This is ordinary prose with whitespace and enough words to look like a long log " * 40
+        receipts = [{"type": "tool_result", "tool_use_id": "right", "content": "second result"},
+                    {"type": "tool_result", "tool_use_id": "left", "content": paragraph}]
+        self.write([row("user", "Choose a path"), row("assistant", [{"type": "text", "text": "Left or right?"}]),
+                    row("assistant", [{"type": "thinking", "thinking": "internal"}]), row("user", "second"),
+                    row("system", "", subtype="compact_boundary"),
+                    row("user", "latest summary", isCompactSummary=True),
+                    row("assistant", calls), row("user", receipts)])
+        code, out = self.run_cli("context", self.path, "--handoff")
+        self.assertEqual(code, 0, out)
+        self.assertIn("[L2] ASSISTANT: Left or right?", out)
+        self.assertIn("[L4] USER: second", out)
+        self.assertIn("[L7] [--item message.content.1] [right] CALL: Read: right", out)
+        self.assertIn("[L8] [--item message.content.0] [right] RESULT: second result", out)
+        self.assertIn("[L8] [--item message.content.1] [left] RESULT: " + paragraph, out)
+        evidence = self.run_cli("evidence", self.path, "--line", 8, "--item", "message.content.0")[1]
+        self.assertIn("second result", evidence)
+        self.assertNotIn("ordinary prose", evidence)
+
+    def test_selector_is_applied_before_truncation_without_neighbors_or_fallback(self):
+        self.write([claude_rows(1)[0], {"payload": {"replacement_history": [
+            {"text": "unrelated" * 5000}, {"text": "selected"}]}}, claude_rows(1)[1]])
+        args = ("evidence", self.path, "--line", 2, "--item")
+        code, out = self.run_cli(*args, "payload.replacement_history.1")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), '[L2] [--item payload.replacement_history.1] {"text": "selected"}')
+        for suffix in ("-1", "2", "", "bad", "1.missing"):
+            code, out = self.run_cli(*args, "payload.replacement_history." + suffix)
+            self.assertNotEqual(code, 0)
+            self.assertNotIn("unrelated", out)
 
     def test_cli_budget_without_handoff_is_an_error(self):
         self.write(claude_rows(2))

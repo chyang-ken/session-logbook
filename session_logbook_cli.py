@@ -23,7 +23,7 @@ from typing import Iterable, Optional
 import server
 from sources.activity import activity_time
 from sources import anchored_transcript, session_identity, codex_history, claude_history
-from sources import handoff, markdown_plain, search_engine, search_text
+from sources import agent_handoff, handoff, markdown_plain, search_engine, search_text
 from sources import antigravity as ag_source
 from sources.claude_text import matches_project_id, project_message_ids
 from sources import codex as codex_source
@@ -953,7 +953,7 @@ def _observed_terminal(item: dict) -> str:
 
 def _codex_context(path, after_line=0, cursor_source_path=None, historical_terminal=False,
                    records=None, issues=None, relations=None, first_turn=None, last_turns=None,
-                   scope=None, with_parent=False, quoted=None):
+                   scope=None, with_parent=False, quoted=None, handoff_budget=None):
     """`quoted` is the parent's last exchange when `records` starts a side chat.
 
     `scope` is codex_history.export_scope()'s answer for callers that pass `records`.
@@ -1014,8 +1014,6 @@ def _codex_context(path, after_line=0, cursor_source_path=None, historical_termi
             if not migrated:
                 rows = [row for row in rows if row['path'] == str(Path(path).resolve()) and row['line'] >= after_line]
             changed = migrated
-    body = anchored_transcript.render_codex(path, records=rows)
-    body, turn_notes = anchored_transcript.slice_from_turn(body, first_turn, last_turns)
     cursor_rows = history['records'] if history is not None else records
     last = max((r['line'] for r in cursor_rows if r['path'] == str(Path(path).resolve())), default=0)
     meta = session_metadata(path)
@@ -1031,6 +1029,18 @@ def _codex_context(path, after_line=0, cursor_source_path=None, historical_termi
          'relation': relations.get(source), 'records': entries}
         for source, entries in source_segments.items()]}
     branch = (scope or {}).get('branch')
+    if handoff_budget and not issues:
+        from sources import codex_handoff
+        collected = codex_handoff.collect(rows, branch=bool(branch))
+        if collected:
+            notes = ['# ' + codex_history.branch_sentence(branch)] if branch else []
+            if quoted:
+                notes.append(quoted)
+            native = _native_handoff(collected, handoff_budget, meta, path, last, list(source_segments), notes)
+            if native:
+                return native
+    body = anchored_transcript.render_codex(path, records=rows)
+    body, turn_notes = anchored_transcript.slice_from_turn(body, first_turn, last_turns)
     header = [anchored_transcript.digest_header(Path(path).resolve(), 'codex',
               source_files=codex_history.references(path, manifest), scope=scope,
               with_parent=with_parent),
@@ -1143,15 +1153,24 @@ def _observe_codex(path, args):
     return result
 
 
+def _native_handoff(collected, budget, item, path, last, paths, notes):
+    """Carry source and continuation coordinates even when most history is omitted."""
+    header = [f"# SESSION_ID: {item.get('id')}", f"# PROJECT: {item.get('project_path') or ''}",
+              f"# NEXT_CURSOR: L{last}", f"# CURSOR_SOURCE_PATH: {path.resolve()}", *notes]
+    return agent_handoff.render(collected, budget, header, paths)
+
+
 def render_context(path: Path, after_line: int = 0, historical_terminal: bool = False,
                    cursor_source_path=None, target=None, delta: bool = False,
-                   first_turn=None, last_turns=None, with_parent: bool = False) -> str:
+                   first_turn=None, last_turns=None, with_parent: bool = False,
+                   handoff_budget=None) -> str:
     item = session_metadata(path)
     if with_parent and side_chat.describe(path, item["source"]) is None:
         raise ValueError("--with-parent only applies to a side chat")
     if item["source"] == "codex":
         return _codex_context(path, after_line, cursor_source_path, historical_terminal,
-                              first_turn=first_turn, last_turns=last_turns, with_parent=with_parent)
+                              first_turn=first_turn, last_turns=last_turns, with_parent=with_parent,
+                              handoff_budget=handoff_budget)
     input_cursor = after_line
     changed = False
     after_line = int(after_line)
@@ -1194,6 +1213,16 @@ def render_context(path: Path, after_line: int = 0, historical_terminal: bool = 
     ag_removed = (sorted(number for number in ag_source.abandoned_line_numbers(path)
                          if number <= after_line)
                   if item["source"] == "antigravity" and after_line > 0 else None)
+    if (handoff_budget and item["source"] == "claude" and claude_history.summary(path)['compactions']
+            and not side_chat.describe(path, 'claude')):
+        from sources import claude_handoff
+        paths = [str(path.resolve())]
+        collected = claude_handoff.collect(paths)
+        if collected:
+            native = _native_handoff(collected, handoff_budget, item, path, total_lines, paths,
+                                     _window_part_note(item, facts))
+            if native:
+                return native
     if item["source"] == "kimi":
         body = anchored_transcript.render_kimi(path)
     elif item["source"] == "pi":
@@ -1306,7 +1335,8 @@ def wants_whole_window(args, target) -> bool:
     return server.conversation_window(target)[0] is not None
 
 
-def render_window_context(target: str, first_turn=None, last_turns=None, with_parent=False) -> str:
+def render_window_context(target: str, first_turn=None, last_turns=None, with_parent=False,
+                          handoff_budget=None) -> str:
     """The whole conversation a window id names: every file once, in order, one [U#] numbering.
 
     The cursor lines still describe the current record, because new activity only lands
@@ -1323,6 +1353,17 @@ def render_window_context(target: str, first_turn=None, last_turns=None, with_pa
     current = window.parts[-1]
     current_path = Path(current["path"])
     item = session_metadata(current_path)
+    if handoff_budget and not aside and any(v['compactions'] for v in window.values):
+        from sources import claude_handoff
+        paths = [part['path'] for part in window.parts]
+        collected = claude_handoff.collect(paths, window)
+        if collected:
+            notes = [f"# CONVERSATION_ID: {conversation_id}", "# READ_SCOPE: whole conversation",
+                     *['# SEAM: ' + window.describe_seam(seam) for seam in window.seams]]
+            native = _native_handoff(collected, handoff_budget, item, current_path,
+                                     window.values[-1]['physical_lines'], paths, notes)
+            if native:
+                return native
     body = window.render_anchored()
     body, turn_notes = anchored_transcript.slice_from_turn(body, first_turn, last_turns)
     total_lines = claude_history.summary(current_path)["physical_lines"]
@@ -1349,7 +1390,26 @@ def render_window_context(target: str, first_turn=None, last_turns=None, with_pa
                         *([pointer] if pointer else []), body or "[NO NEW RENDERED CONTENT]"])
 
 
-def read_evidence(path: Path, line: int, context: int = 1, max_chars: int = 12_000) -> str:
+def _evidence_item(raw, selector):
+    """A dotted JSON field/index path. Resolve before applying the character cap."""
+    try:
+        value = json.loads(raw)
+        for key in selector.split('.'):
+            if isinstance(value, list) and key.isascii() and key.isdecimal():
+                value = value[int(key)]
+            elif isinstance(value, dict) and key:
+                value = value[key]
+            else:
+                raise ValueError
+        return json.dumps(value, ensure_ascii=False)
+    except (KeyError, IndexError, ValueError):
+        raise SessionLookupError(f"no such item on the selected source line: {selector}") from None
+
+
+def read_evidence(path: Path, line: int, context: int = 1, max_chars: int = 12_000,
+                  item=None) -> str:
+    if item is not None:
+        context = 0
     if line < 1:
         raise SessionLookupError("line must be at least 1")
     start = max(1, line - max(0, context))
@@ -1361,10 +1421,11 @@ def read_evidence(path: Path, line: int, context: int = 1, max_chars: int = 12_0
                 continue
             if line_number > end:
                 break
-            text = raw.rstrip("\n")
+            text = _evidence_item(raw, item) if item is not None else raw.rstrip("\n")
             if max_chars and len(text) > max_chars:
                 text = text[:max_chars] + f" …[{len(text) - max_chars} chars omitted]"
-            selected.append(f"[L{line_number}] {text}")
+            label = f" [--item {item}]" if item is not None else ""
+            selected.append(f"[L{line_number}]{label} {text}")
     if not selected:
         raise SessionLookupError(f"line L{line} does not exist in {path}")
     return "\n".join(selected)
@@ -1505,9 +1566,8 @@ def build_parser():
                               "the session it was opened from (the default points at it and "
                               "quotes only its last exchange)")
     context.add_argument("--handoff", action="store_true",
-                         help="fit the snapshot into --budget characters for a handoff: recent "
-                              "turns verbatim, earlier turns reduced to the user's words and each "
-                              "turn's last assistant message, every cut named in the header")
+                         help="fit a handoff into --budget characters; reuse the last readable "
+                              "Claude or Codex compaction on a whole read, else fit by turn")
     context.add_argument("--budget", type=int, metavar="CHARS",
                          help=f"character budget for --handoff (default {handoff.DEFAULT_BUDGET})")
 
@@ -1554,6 +1614,9 @@ def build_parser():
     _add_target_filters(evidence)
     evidence.add_argument("--line", type=int, required=True, metavar="N",
                           help="the [L#] source line to read around")
+    evidence.add_argument("--item", metavar="FIELD",
+                          help="expand just this dotted JSON path (zero-based indexes) on --line, "
+                               "without neighboring lines; use the selector printed by --handoff")
     evidence.add_argument("--context", type=int, default=1, metavar="N",
                           help="raw lines to include on each side of the anchor")
     evidence.add_argument("--max-chars", type=int, default=12_000, metavar="N",
@@ -1669,10 +1732,19 @@ def main(argv=None) -> int:
             if getattr(args, "budget", None) is not None and not getattr(args, "handoff", False):
                 raise ValueError("--budget only applies with --handoff")
             first_turn = anchored_transcript.parse_turn_ref(from_turn) if from_turn else None
+            budget = None
+            if getattr(args, "handoff", False):
+                budget = args.budget if args.budget is not None else handoff.DEFAULT_BUDGET
+            # A requested slice must never recover material from outside the slice.
+            native_budget = budget if (budget is not None and first_turn is None
+                                       and args.last_turns is None
+                                       and str(args.after_line) == "0" and not args.cursor_source_path
+                                       and not args.with_parent) else None
             if wants_whole_window(args, target):
                 snapshot = render_window_context(target, first_turn=first_turn,
                                                  last_turns=getattr(args, "last_turns", None),
-                                                 with_parent=getattr(args, "with_parent", False))
+                                                 with_parent=getattr(args, "with_parent", False),
+                                                 handoff_budget=native_budget)
             else:
                 snapshot = render_context(path,
                                           first_turn=first_turn,
@@ -1681,9 +1753,10 @@ def main(argv=None) -> int:
                                           cursor_source_path=args.cursor_source_path,
                                           target=target,
                                           delta=getattr(args, "delta", False),
-                                          with_parent=getattr(args, "with_parent", False))
-            if getattr(args, "handoff", False):
-                snapshot, _ = handoff.fit(snapshot, args.budget or handoff.DEFAULT_BUDGET)
+                                          with_parent=getattr(args, "with_parent", False),
+                                          handoff_budget=native_budget)
+            if budget is not None:
+                snapshot, _ = handoff.fit(snapshot, budget)
             print(snapshot)
         elif args.command == "status":
             _print_json(status_for(path))
@@ -1770,7 +1843,7 @@ def main(argv=None) -> int:
                 path,
                 line=args.line,
                 context=max(0, args.context),
-                max_chars=max(0, args.max_chars),
+                max_chars=max(0, args.max_chars), item=args.item,
             ))
         return 0
     except SessionAmbiguous as exc:

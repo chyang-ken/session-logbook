@@ -178,6 +178,29 @@ class BranchSessionTests(unittest.TestCase):
                     first = text.split('━━ [U1]', 1)[1]
                     self.assertIn(BRANCH_ASK, first.split('━━ [U2]', 1)[0])
 
+    def test_handoff_scopes_compacted_items_and_recovers_the_selected_one(self):
+        prompt = user(BRANCH_ASK)
+        prompt['payload']['id'] = 'own'
+        receipt = {'id': 'receipt', 'type': 'function_call_output', 'output': 'relevant receipt'}
+        snapshot = {'type': 'compacted', 'payload': {'replacement_history': [
+            dict(user(PARENT_ASK)['payload'], id='not-ours'), prompt['payload'], receipt,
+            {'type': 'compaction', 'encrypted_content': 'opaque'}]}}
+        path = self.rollout('2026-01-02T11-00-00', BRANCH, [
+            prompt, {'type': 'response_item', 'payload': receipt}, snapshot, user('latest ask')],
+            base=(self.parent, 5), meta_extra={'forked_from_id': PARENT, 'forked_from_ordinal_exclusive': 5})
+        out = self.run_cli('context', str(path), '--handoff')
+        self.assertEqual(out.count(BRANCH_ASK), 1)
+        self.assertIn(PARENT, out)
+        self.assertNotIn(PARENT_ASK, out)
+        self.assertNotIn('opaque', out)
+        self.assertIn('encrypted summary unavailable', out)
+        self.assertIn('[L4] [--item payload.replacement_history.2] RESULT: relevant receipt', out)
+        self.assertIn('[L5] USER: latest ask', out)
+        evidence = self.run_cli('evidence', str(path), '--line', '4', '--item', 'payload.replacement_history.2')
+        self.assertIn('relevant receipt', evidence)
+        self.assertNotIn(PARENT_ASK, evidence)
+        self.assertNotIn('opaque', evidence)
+
     def test_every_export_holds_the_branch_and_points_at_its_parent(self):
         for kind in KINDS:
             branch = self.branch(kind)
