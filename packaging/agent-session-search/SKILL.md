@@ -44,8 +44,12 @@ python3 scripts/session_logbook.py <command> ...
   (such as a UUID or `cmsg_...`), an exact local log path, or a search query. When given a
   client link or URI (such as `codex://threads/<id>`, `conversation://<id>`, or a dashboard
   URL with `?session=<id>`), extract the bare ID first and pass that as `<target>`.
-- **Known session handed to you:** `context <ID-or-path>`. Read the anchored transcript as
-  context; expand only necessary `[L#]` lines with `evidence`.
+- **Known session handed to you:** start with `context <ID-or-path> --handoff`.
+  Check the selection notes. Use plain `context` for the complete historical view.
+  Where available, the handoff uses Claude or Codex compaction records. Encrypted
+  summaries are unavailable. Copy any `--item FIELD` selector along with the file
+  and line to `evidence '<exact-source-path>' --line N --item FIELD` to expand one
+  nested value without reading the rest of a large line.
 - **A conversation saved as several files** (`conversation_parts` above 1, or a
   `# WINDOW_PART:` line): `context <id> --whole-conversation` (any id of it) reads every file
   once, oldest first, with one `[U#]` numbering; without the flag a record id reads one file. The header's `# FILE F<k>:` lines give each

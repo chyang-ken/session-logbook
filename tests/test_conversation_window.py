@@ -371,6 +371,21 @@ class CliTests(ApiFixture):
         tail = cli.render_window_context(CONVERSATION, last_turns=1)
         self.assertIn("# TURN_SLICE: U5-U5", tail)
 
+    def test_native_handoff_uses_window_roles_and_physical_file_anchors(self):
+        with self.paths[R3].open("a") as stream:
+            for entry in [dict(row("system", "", 50, R3, "cut"), subtype="compact_boundary"),
+                          dict(row("user", "client summary", 51, R3, "summary"), isCompactSummary=True),
+                          row("user", "continue please", 52, R3, "after")]:
+                stream.write(json.dumps(entry) + "\n")
+        out = cli.render_window_context(CONVERSATION, handoff_budget=30000)
+        self.assertEqual(out.count("First question about the orchard"), 1)
+        self.assertNotIn("Started tidying", out)
+        self.assertIn("[F1:L1] USER: First question", out)
+        self.assertIn(f"[F3:L{len(FILES[R3])+2}] SUMMARY: client summary", out)
+        self.assertIn(f"# NEXT_CURSOR: L{len(FILES[R3])+3}", out)
+        self.assertIn(f"# FILE F3: {self.paths[R3].resolve()}", out)
+        self.assertIn("# SEAM:", out)
+
     def test_a_whole_conversation_handoff_keeps_the_file_list_and_the_cursor(self):
         import contextlib
         import io

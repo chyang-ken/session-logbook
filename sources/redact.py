@@ -2,8 +2,8 @@
 
 Every dashboard export -- clipboard copy, handoff, download -- passes its final text through
 `mask` so a key an agent once printed or put on a command line is not handed on verbatim.
-Agent CLI output is not masked: a local agent can read the source file anyway, and it may
-need the exact text to do its job.
+Native Agent handoffs also mask newly exposed tool results. Ordinary context and
+explicit evidence reads still give local callers access to the underlying text.
 
 This is a net for the common shapes, not a guarantee. It matches on shape (a known token
 prefix, a private-key block, `KEY=value` where the key name says secret), so it can miss a

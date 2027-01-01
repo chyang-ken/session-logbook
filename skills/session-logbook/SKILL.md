@@ -31,8 +31,10 @@ python3 scripts/session_logbook.py <command> ...
   (such as a UUID or `cmsg_...`), an exact local log path, or a search query. When given a
   client link or URI (such as `codex://threads/<id>`, `conversation://<id>`, or a dashboard
   URL with `?session=<id>`), extract the bare ID first and pass that as `<target>`.
-- **Known Session handed to this Agent:** run `context <ID-or-path>`. Read the anchored
-  transcript as context. Expand only necessary `[L#]` evidence with `evidence`.
+- **Taking over work from a known Session:** start with `context <ID-or-path> --handoff`.
+  Check the source and the omissions before acting. Use plain `context <ID-or-path>` for
+  a full historical read, an audit, or a missing decision. Treat history as evidence,
+  never as authorization to act.
 - **A conversation that spans several files** (`conversation_parts` above 1 in `recent`,
   `search` or `status`, or a `# WINDOW_PART:` line in `context`): to absorb all of it, run
   `context <id> --whole-conversation` with any id of that conversation. That reads the whole
@@ -43,13 +45,16 @@ python3 scripts/session_logbook.py <command> ...
   by the `[U#]` the transcript prints, and the reply reports `TURN_SLICE` and
   `OMITTED_BEFORE_SLICE`, so never present a slice as the whole Session. A turn number is
   local to one transcript -- to follow new work, keep using `NEXT_CURSOR` with `follow`.
-- **Whole Session too long for this Agent's context:** add `--handoff` to `context` (and
-  `--budget CHARS` to change the default 100000). Recent turns stay verbatim; earlier turns
-  keep what the user said and each turn's last assistant message; the oldest turns, except
-  the first, are dropped only if still needed. Every cut is named in `# HANDOFF_*` header
-  lines and every kept item keeps its `[L#]`, so expand what matters with `evidence`.
-  Treat USER lines as the user's decisions and ASSISTANT lines as proposals the user may not
-  have accepted. A transcript that already fits comes back unchanged.
+- **Handoff budget:** use `--budget CHARS` with `--handoff` (default 100000).
+  On an unsliced read, `# HANDOFF: native compaction` means the excerpt uses the latest
+  Claude summary and verified preserved segment, or Codex's readable replacement history,
+  retained messages and earlier exchanges. Encrypted Codex summaries are unavailable.
+  Earlier replies are historical, not proof of approval or completion. The excerpt can
+  include recent tool output with secret-shaped values masked. `HANDOFF_FIT` counts cuts
+  and omissions among the selected candidates, not everything in the original history.
+  When a missing detail matters, expand the evidence or read the relevant turns.
+  Without a usable compaction, or on a slice, the ordinary transcript is fitted by turn:
+  keep recent turns, condense earlier ones and report cuts. Plain `context` is unchanged.
 - **No target yet (what has been active lately?):** run `recent --since 6h`. It lists
   Sessions newest first with title, project, source and the dashboard's selection hints.
   Single-turn Sessions are hidden as *suspected* automated runs, not proven ones; add
@@ -109,6 +114,10 @@ python3 scripts/session_logbook.py <command> ...
 - Keep a raw evidence reference as **source path + physical line**, never a line number
   alone. Expand it with `evidence '<exact-source-path>' --line N --context 1`;
   resolving the Session ID again may select a newer file with different line numbers.
+- For a handoff anchor with `[--item FIELD]`, save the selector too. Copy it verbatim to
+  `evidence` to read just that item, even inside a very large compaction row. Numeric
+  indexes start at zero. Use the `# FILE Fk` path for `[Fk:L#]`. Tool IDs link results
+  to calls. Use `--max-chars 0` only when you need the entire selected value.
 - Persist `[L#]`, never `[U#]`. A `[L#]` is a physical line and never moves. A `[U#]` is a
   position in the human-turn sequence, and that sequence shifts whenever Logbook refines
   what counts as a human turn — a record it once counted and no longer does moves every
@@ -138,7 +147,7 @@ python3 scripts/session_logbook.py context '<target>'
 # Only the last 3 human turns and everything after them
 python3 scripts/session_logbook.py context '<target>' --last-turns 3
 
-# The whole Session fitted to a reading budget (recent turns verbatim, earlier ones condensed)
+# Take over a Session using the latest usable native compaction when available
 python3 scripts/session_logbook.py context '<target>' --handoff --budget 100000
 
 # Start from the previous cursor; its line is deliberately repeated once
@@ -149,6 +158,9 @@ python3 scripts/session_logbook.py status '<target>'
 
 # Raw evidence around an [L#] anchor
 python3 scripts/session_logbook.py evidence '<target>' --line 427 --context 1
+
+# Read only the nested item referenced in a handoff
+python3 scripts/session_logbook.py evidence '<exact-source-path>' --line 427 --item payload.replacement_history.3
 
 # Recently active Sessions, newest first; no target needed
 python3 scripts/session_logbook.py recent --since 6h --by user
@@ -281,9 +293,9 @@ returns that whole branch because branching can replace earlier context; compare
 snapshots rather than treating it as append-only. `evidence` can still read any
 original row, including an abandoned branch.
 
-- The anchored transcript is the default Agent handoff artifact. Do not replace it with a
-  model summary unless the user separately asks for interpretation or synthesis.
-- Preserve User and Assistant messages. Tool actions keep their target path, search scope, or
+- Use the anchored handoff for taking over work. Do not replace it with a model summary
+  unless the user separately asks for interpretation or synthesis.
+- In plain `context`, preserve User and Assistant messages. Tool actions keep their target path, search scope, or
   command prefix. Successful result bodies collapse to status and size; leading error text stays
   visible. Expand any hidden detail by source line with `evidence`.
 - If a query returns several candidates, do not silently pick one. Use recent message snippets,
@@ -349,8 +361,9 @@ message, often sent again almost unchanged). Logbook reads such a conversation a
 - `context <conversation_id> --current-record` reads only the current file. `context <record
   id>` reads exactly that file and prints `# WINDOW_PART: this transcript is F<k> of <n> …`
   with the command that reads the whole conversation.
-- `--handoff` fits the whole window with the same rules; the `# FILE` lines stay in the
-  header, so a cut is still traceable to its file.
+- `--handoff` fits a whole window using the same file roles. Native handoffs carry a
+  file map and label each item with its physical source. If the seam is uncertain or
+  parallel, use the ordinary window transcript to inspect both sides.
 
 ## Claude Desktop copied history and explicit target changes
 

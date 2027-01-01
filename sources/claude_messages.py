@@ -136,7 +136,7 @@ def parse(records):
         content = (row.get('message') or {}).get('content')
         if row.get('type') == 'assistant' and isinstance(content, list):
             entry.update(kind='assistant', blocks=[])
-            for block in content:
+            for index, block in enumerate(content):
                 if not isinstance(block, dict):
                     continue
                 kind = block.get('type')
@@ -146,6 +146,8 @@ def parse(records):
                         entry['blocks'].append({'kind': kind, 'text': value})
                 elif kind == 'tool_use':
                     call = _tool(block, entry)
+                    if len(content) > 1:
+                        call['content_index'] = index
                     entry['blocks'].append(call)
                     if isinstance(call['id'], str) and call['id']:
                         calls[call['id']] = call
@@ -160,7 +162,7 @@ def parse(records):
             if isinstance(content, str):
                 parts = [strip_leading_reminders(content)]
             elif is_list:
-                for block in content:
+                for index, block in enumerate(content):
                     if not isinstance(block, dict):
                         continue
                     kind = block.get('type')
@@ -171,6 +173,8 @@ def parse(records):
                         receipt = {'line': line, 'timestamp': entry['timestamp'],
                                    'is_meta': entry['is_meta'], 'id': call_id, 'parts': chunks, 'text': result_text(chunks),
                                    'is_error': block.get('is_error', False), 'qa': None}
+                        if len(content) > 1:
+                            receipt['content_index'] = index
                         if call is not None:
                             call['receipt'] = receipt
                             if call['is_question']:

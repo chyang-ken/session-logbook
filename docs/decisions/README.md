@@ -67,6 +67,8 @@ The nine below were written over two days by parallel branches and are best read
 
 ### Retrieval, sources and scope
 
+- [`2027-01-01-native-agent-handoff.md`](2027-01-01-native-agent-handoff.md) — use client
+  compaction evidence for local Agent handoffs, with nested recovery and turn fallback.
 - [`2026-12-21-devin-dashboard-only.md`](2026-12-21-devin-dashboard-only.md) — Devin Local
   stays readable on the dashboard for people, and the Agent CLI and Skill stop reaching it:
   no source choice, no discovery, ordinary not-found for its ids.

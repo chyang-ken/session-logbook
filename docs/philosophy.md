@@ -135,6 +135,11 @@ Before shrinking a session, ask one question first: **who is the reduction for?*
 | **Reader without the Agent CLI** (web or phone chat, a local tool without the Skill, an agent whose context cannot hold the whole session) | the anchored transcript fitted to a character budget (handoff) — a selection over the agent artifact, not a new format | Kept for a local reader; stripped for a chat that cannot open the source | All sources ✓ | export menu → `/handoff`; `context --handoff` |
 | **Programmatic parsing** (structured re-assembly) | structured JSONL | call_id / turn_id | Codex only | No current product surface; the early trim attempt was superseded by render |
 
+On **Agent handoff**, the existing anchored artifact can be selected before tool bodies
+and client compaction records are folded away. Selection after rendering cannot recover
+a native summary that was reduced to a marker. The [handoff decision](decisions/2027-01-01-native-agent-handoff.md)
+documents the narrower CLI behavior and fallback. Ordinary historical reading remains unchanged.
+
 Hard rules:
 
 1. **The rendered anchored transcript is the standard reduction artifact for agents** — it does not replace the raw jsonl; it's a **navigation layer carrying original-file coordinates**. User and Assistant message text stays complete. Tool actions retain their target path, search scope, or command prefix. Successful result bodies collapse to status and size; leading error text stays visible. Thinking, injected context, and binary content are reduced. The agent uses `[L#]` to fetch hidden operational detail back from the original with precision. The raw jsonl always lives in `~/.claude` / `~/.codex` / `~/.kimi-code`, so "read the conversation, expand operations on demand" holds naturally on the local machine. The dashboard download and `session_logbook_cli.py context` emit the same artifact through `sources/anchored_transcript.py`.
